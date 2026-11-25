@@ -4,7 +4,7 @@
 
 Find a site for your slime farm in Minecraft Java Edition. Enter a world seed, search an area or the full world for slime chunk clusters, and compare spawnable spaces to choose an AFK spot.
 
-**[Download the V1.2 Windows x64 EXE](https://github.com/OvOliziOvO/slime/releases/download/V1.2/SlimeFinder_V1.2_Windows_x64.exe)** · [V1.2 release](https://github.com/OvOliziOvO/slime/releases/tag/V1.2)
+**[Download the V1.2.1 Windows x64 EXE](https://github.com/OvOliziOvO/slime/releases/download/V1.2.1/SlimeFinder_V1.2.1_Windows_x64.exe)** · [V1.2.1 release](https://github.com/OvOliziOvO/slime/releases/tag/V1.2.1)
 
 [Quick start](#quick-start) · [Algorithm optimizations](benchmarks/algorithm-optimizations.en.md)
 

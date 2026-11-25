@@ -4,7 +4,7 @@
 
 Minecraft Java 版史莱姆农场选址工具。输入世界种子，在指定区域或整个世界里查找史莱姆区块聚集地，比较能刷怪的格数，选定挂机点和建造位置。
 
-**[下载 V1.2 Windows x64 EXE](https://github.com/OvOliziOvO/slime/releases/download/V1.2/SlimeFinder_V1.2_Windows_x64.exe)** · [V1.2 发布页](https://github.com/OvOliziOvO/slime/releases/tag/V1.2)
+**[下载 V1.2.1 Windows x64 EXE](https://github.com/OvOliziOvO/slime/releases/download/V1.2.1/SlimeFinder_V1.2.1_Windows_x64.exe)** · [V1.2.1 发布页](https://github.com/OvOliziOvO/slime/releases/tag/V1.2.1)
 
 [快速开始](#快速开始) · [算法优化](benchmarks/algorithm-optimizations.zh-CN.md)
 
