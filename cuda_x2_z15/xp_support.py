@@ -3,7 +3,7 @@ import ctypes as c
 import numpy as np
 
 from .cuda_compile import module_image
-from .x_phase import Driver, packed_row_bytes
+from .x_phase import Driver, PERIOD, packed_row_bytes
 
 HEADER=".version 8.0\n.target sm_86\n.address_size 64\n"
 DX=(2,4,5,6,7,7,8,8,8,8,8,7,7,6,5,4,2)
@@ -54,7 +54,7 @@ ret;
 }
 """
 
-def make_pack(bands=6):
+def make_pack(bands=6, *, z_step=PERIOD):
     row_bytes=packed_row_bytes(bands)
     out=[
         ".visible .entry pack_z(.param .u64 z,.param .u64 p,.param .u32 start,.param .u32 n,.param .u32 bands)",
@@ -71,7 +71,7 @@ def make_pack(bands=6):
     ]
     for i in range(1,bands):
         out += [f"setp.gt.u32 use,b,{i}; mov.u32 h{i},0;",
-                f"@use ld.global.u64 val,[in+{i*131072*8}];",
+                f"@use ld.global.u64 val,[in+{i*z_step*8}];",
                 f"@use shr.u64 high,val,16; @use cvt.u32.u64 h{i},high;"]
     out+=["st.global.v4.u32 [out],{h0,h1,h2,h3};"]
     if bands>=8:
@@ -216,6 +216,10 @@ add.s32 gz,gz,4; bra RareZ;
 def support_program(bands=6):
     return HEADER+".const .align 4 .u32 footprint[17]={"+",".join(map(str,CIRCLE))+"};\n"+TERMS+make_pack(bands)+REFINE+RARE
 
+def folded_pack_program():
+    return HEADER + make_pack(15, z_step=2 * PERIOD)
+
+
 SUPPORT=support_program()
 
 
@@ -233,12 +237,12 @@ class ScanDriver(Driver):
         self.call("cuModuleGetFunction",c.byref(fn),mod,name.encode())
         return fn
 
-    def start(self,fn,blocks,threads,*args):
+    def start(self,fn,blocks,threads,*args,shared_bytes=0):
         if blocks<=0:
             return
         params=(c.c_void_p*len(args))(*(c.cast(c.byref(x),c.c_void_p) for x in args))
         self.call("cuLaunchKernel",fn,c.c_uint(blocks),c.c_uint(1),c.c_uint(1),
-                  c.c_uint(threads),c.c_uint(1),c.c_uint(1),c.c_uint(0),
+                  c.c_uint(threads),c.c_uint(1),c.c_uint(1),c.c_uint(shared_bytes),
                   c.c_void_p(),params,c.c_void_p())
 
     def zero(self,ptr,size=8):

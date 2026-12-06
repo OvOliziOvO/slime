@@ -9,10 +9,21 @@ from time import perf_counter
 import numpy as np
 
 from .x_phase import generator, Variant, PERIOD, INPUT, OUTPUT, STRIDE, packed_row_bytes
-from .xp_support import ScanDriver, support_program, DX
+from .xp_support import ScanDriver, support_program, folded_pack_program, DX
 from .bitmap_layout import VECTOR_THREADS, vectorize
+from .folded_tuning import full_width_draw, shorter_copy, unroll_draw
+from .java_phase import (
+    FOLDED_THREADS, Z_COPY_BYTES, Z_PACKED_HALO, fold_x_words, same_z_phase, prefetch_z_rows,
+    folded_columns, folded_x_tiles, folded_z_ranges,
+)
+from .vertical_scan import (
+    vertical_main_program,
+    vertical_pack_program,
+    vertical_tail_program,
+)
 
 TILE_Z=8192
+VERTICAL_TILE_Z=16384
 CAPACITY=65536
 SUPPORT_FUNCTIONS=("terms_x","terms_z","pack_z","refine_groups","rare_groups")
 UINT=c.c_uint32
@@ -29,13 +40,15 @@ def exclusions():
             yield row, word|(word<<(20-width))
 
 
-def refine_bound(index,bands,group_cut,rows,trim,stride,half=None,swap=False,merge_orphan=False):
+def refine_bound(index,bands,group_cut,rows,trim,stride,half=None,swap=False,merge_orphan=False,*,folded=False):
     phase,band=divmod(index,bands)
     pair=(bands+1)//2
     zone=band%2 if swap and (2*(band//2)+1<bands or merge_orphan) else phase
     plane=(1+zone*pair+band//2)*rows*stride
     stop=f"Skip_{index}"
-    p="and.b32 a,a,b;" if (phase+band)%2==0 else "lop3.b32 a,a,b,0,0x30;"
+    z_band_offset = band * (2 * PERIOD if folded else PERIOD)
+    band_parity = 0 if folded else band
+    p="and.b32 a,a,b;" if (phase+band_parity)%2==0 else "lop3.b32 a,a,b,0,0x30;"
     if half is None:
         bound_init=f"shr.u32 bound,histhi{index},8;"
     else:
@@ -50,7 +63,7 @@ def refine_bound(index,bands,group_cut,rows,trim,stride,half=None,swap=False,mer
     ]
     if not trim:
         code += [
-        f"add.u32 zz,z_local,{band*PERIOD}; add.u32 zz,zz,z_group;",
+        f"add.u32 zz,z_local,{z_band_offset}; add.u32 zz,zz,z_group;",
         "sub.s32 vz,slab,zz; min.s32 vz,vz,vz_tile;",
         "setp.le.s32 skip,vz,0;",f"@skip bra {stop};",
         ]
@@ -77,7 +90,7 @@ def refine_bound(index,bands,group_cut,rows,trim,stride,half=None,swap=False,mer
     if trim:
         code += [
             "add.s32 gz,z_origin,z_local; add.s32 gz,gz,z_group;",
-            f"add.s32 gz,gz,{band*PERIOD};",
+            f"add.s32 gz,gz,{z_band_offset};",
             "st.global.v4.u32 [dest],{gx,gz,vx_tile,vz_tile};",
         ]
     else:
@@ -214,12 +227,23 @@ def paired_history(program,phases,bands,cut,rows,trim,stride,swap=False,gate=Fal
     return program,frozenset(names)
 
 
-def scan_program(phases,bands,group_cut,resident,trim=False,batch=False,z_bands=6,packed_counts=False,fuse=False,swap=False,rowloop=False,gate=False,split=False,quad=False,reduce_cold=False,merge_orphan=False,ring_rows=24,vector_bitmaps=False):
+def scan_program(phases,bands,group_cut,resident,trim=False,batch=False,z_bands=6,packed_counts=False,fuse=False,swap=False,rowloop=False,gate=False,split=False,quad=False,reduce_cold=False,merge_orphan=False,ring_rows=24,vector_bitmaps=False,*,target_arch=None,folded=False):
+    # Reuse the bitmap draw body on SM 8.6 for the widest paired kernels.
+    one_phase_tail = (
+        target_arch == 86 and vector_bitmaps and phases == 1 and bands in (14, 15)
+        and z_bands == 15 and ring_rows == 24 and not (trim or batch)
+    )
+    rowloop = rowloop or one_phase_tail or (
+        vector_bitmaps and target_arch == 86 and phases == 2 and bands >= 14
+    )
     swap=swap and phases==2 and fuse and not batch
     merge_orphan=merge_orphan and swap
     v=Variant(f"scan-{phases}-{bands}",phases,packed=True,resident=resident,swap=swap,rowloop=rowloop,merge_orphan=merge_orphan)
     rows=32 if batch else ring_rows
-    stride=VECTOR_THREADS//2 if vector_bitmaps else STRIDE
+    if folded:
+        assert phases == 2 and vector_bitmaps and rowloop and quad and reduce_cold
+    threads = FOLDED_THREADS if folded else VECTOR_THREADS
+    stride=threads//2 if vector_bitmaps else STRIDE
     row_bytes=packed_row_bytes(z_bands)
     p=generator(v,False,bands=bands,ring_rows=rows,packed_bands=z_bands,stride=stride).decode()
     a=p.index(".visible .entry")
@@ -305,7 +329,7 @@ setp.lt.or.s32 invalid,z_group,0,invalid;
     paired_states=frozenset()
     if quad and swap and gate and split:
         from .quad_history import code_for
-        p,paired_states=code_for(p,bands,group_cut,rows,trim,stride,swap,reduce_cold)
+        p,paired_states=code_for(p,bands,group_cut,rows,trim,stride,swap,reduce_cold,folded=folded)
     elif packed_counts:
         p,paired_states=paired_history(p,phases,bands,group_cut,rows,trim,stride,swap,gate,split)
     for b in range(bands*phases):
@@ -315,10 +339,19 @@ setp.lt.or.s32 invalid,z_group,0,invalid;
         # The odd-width band's last single uses d0, and the next phase
         # starts again at even local band zero.
         assert p.count(end)==1,(b,end)
-        p=p.replace(end,end+refine_bound(b,bands,group_cut,rows,trim,stride,swap=swap,merge_orphan=merge_orphan))
+        p=p.replace(end,end+refine_bound(b,bands,group_cut,rows,trim,stride,swap=swap,merge_orphan=merge_orphan,folded=folded))
     if "mul.wide.u32 ptr64,ct,6144;" in p:
         p=p[:p.index("mul.wide.u32 ptr64,ct,6144;")]+"ret;\n}\n"
-    return vectorize(p,phases,bands,rows) if vector_bitmaps else p
+    if vector_bitmaps:
+        p = vectorize(p, phases, bands, rows, rowloop, threads=threads)
+    if folded:
+        p = same_z_phase(fold_x_words(p, bands, rows), bands)
+        p = prefetch_z_rows(p, bands)
+        if target_arch == 86 and group_cut == 6 and rows == 24 and bands in (14, 15) and threads == 256:
+            p = full_width_draw(p, bands)
+    elif one_phase_tail and bands == 14:
+        p = unroll_draw(shorter_copy(prefetch_z_rows(p, bands)))
+    return p
 
 
 def x_layout(width,pair,output=OUTPUT):
@@ -338,14 +371,14 @@ def x_layout(width,pair,output=OUTPUT):
     return np.asarray(both,np.uint32),np.asarray(one,np.uint32)
 
 
-def z_layout(height):
+def z_layout(height, tile_z=TILE_Z):
     rows=defaultdict(list)
     full,rem=divmod(height,PERIOD)
     for low,high,bands in ((0,rem,full+1),(rem,PERIOD,full)):
         if bands==0:
             continue
-        for first in range(low,high,TILE_Z):
-            rows[bands].append((first,min(TILE_Z,high-first)))
+        for first in range(low,high,tile_z):
+            rows[bands].append((first,min(tile_z,high-first)))
     assert sum(h*b for b,r in rows.items() for _,h in r)==height
     return {b:np.asarray(r,np.uint32) for b,r in rows.items()}
 
@@ -358,10 +391,10 @@ def rare_inputs():
     # Reuse the incumbent's exhaustive list of Java rejected states
     # whose accepted continuation yields a hit.
     from .generate_slime_rare_tables import rejection_targets,inverse_table
-    from bisect import bisect_left
-    values=rejection_targets()
-    offsets=np.array([bisect_left(values,i*(1<<32)) for i in range(-1,65538)],np.uint32)
-    targets=np.array([v&((1<<48)-1) for v in values],np.uint64)
+    values = np.asarray(rejection_targets(), dtype=np.int64)
+    limits = np.arange(-1, 65538, dtype=np.int64) << 32
+    offsets = np.searchsorted(values, limits).astype(np.uint32)
+    targets = (values & ((1 << 48) - 1)).astype(np.uint64)
     return targets,offsets,np.array(inverse_table(),np.uint32)
 
 
@@ -384,6 +417,9 @@ class ExactScan:
         self.output_width=4*self.threads-16
         self.rare=tuple(self.d.alloc(a) for a in rare_inputs())
         self.hot={}
+        self.vertical_tail={}
+        self.fold_packer = None
+        self.vertical_tail_packer = None
         self.cut=cut
         self.resident=resident
         self.trim=trim
@@ -408,12 +444,66 @@ class ExactScan:
             yield offset,h
             offset+=h
 
-    def prepare(self,width,pair):
+    def can_fold(self, width, pair):
+        return (
+            pair and self.d.arch >= 80 and self.vector_bitmaps and not self.trim
+            and self.cut == 6 and self.z_bands == 15 and self.first_slab is None
+            and 28 * PERIOD <= width <= 29 * PERIOD
+        )
+
+    def _folded_template(self, bands):
+        return scan_program(
+            2, bands, self.cut, 2, z_bands=15, packed_counts=True,
+            fuse=True, swap=True, gate=True, split=True, quad=True,
+            reduce_cold=True, merge_orphan=True, ring_rows=24,
+            vector_bitmaps=True, target_arch=86, folded=True,
+        )
+
+    def prepare(self,width,pair,*,checkpoint=None,threshold=60):
+        regular_width = width
+        if threshold >= 60 and self.can_fold(width, pair):
+            try:
+                t14 = self._folded_template(14)
+                for _, height, _ in folded_z_ranges(width):
+                    for bands in z_layout(height, VERTICAL_TILE_Z):
+                        if (4, bands) not in self.hot:
+                            if checkpoint is not None:
+                                checkpoint()
+                            tmpl = t14 if bands == 14 else self._folded_template(bands)
+                            program = vertical_main_program(tmpl, bands)
+                            kernel = self.d.module(program, ("search_phase",))["search_phase"]
+                            if bands == 15:
+                                # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES.
+                                self.d.call("cuFuncSetAttribute", kernel, INT(8), INT(Z_COPY_BYTES))
+                            self.hot[4, bands] = kernel
+                        if bands not in self.vertical_tail:
+                            if checkpoint is not None:
+                                checkpoint()
+                            tail_prog = vertical_tail_program(t14, bands)
+                            self.vertical_tail[bands] = self.d.module(tail_prog, ("search_phase",))["search_phase"]
+                if self.fold_packer is None:
+                    if checkpoint is not None:
+                        checkpoint()
+                    self.fold_packer = self.d.module(folded_pack_program(), ("pack_z",))["pack_z"]
+                if self.vertical_tail_packer is None:
+                    if checkpoint is not None:
+                        checkpoint()
+                    self.vertical_tail_packer = self.d.module(vertical_pack_program(), ("pack_z",))["pack_z"]
+                regular_width -= folded_columns(width)
+            except (RuntimeError, OSError):
+                self.fold_packer = None
+                self.vertical_tail_packer = None
+                self.vertical_tail.clear()
+        if threshold >= 60 and self.fold_packer is not None and self.vertical_tail_packer is not None:
+            return
+        regular = x_layout(regular_width, pair, self.output_width)
         for _,h in self.slab_ranges(width):
             for b in z_layout(h):
-                for p,tiles in zip((2,1),x_layout(width,pair,self.output_width)):
+                for p,tiles in zip((2,1),regular):
                     if len(tiles)==0 or (p,b) in self.hot:
                         continue
+                    if checkpoint is not None:
+                        checkpoint()
                     resident=self.resident if p==2 else (2 if b>8 else 3)
                     if self.packed_counts and b<=8:
                         resident=3
@@ -426,7 +516,7 @@ class ExactScan:
                         p,b,self.cut,resident,self.trim,self.batch,self.z_bands,self.packed_counts,self.fuse,
                         swap=self.fast_path,rowloop=self.rowloop,gate=self.fast_path,split=self.fast_path,
                         quad=self.fast_path,reduce_cold=self.fast_path,merge_orphan=self.fast_path,
-                        ring_rows=rows,vector_bitmaps=self.vector_bitmaps
+                        ring_rows=rows,vector_bitmaps=self.vector_bitmaps,target_arch=self.d.arch
                     )
                     kernel=self.d.module(prog,("search_phase",))["search_phase"]
                     self.hot[p,b]=kernel
@@ -440,7 +530,7 @@ class ExactScan:
                         self.d.call("cuOccupancyMaxActiveBlocksPerMultiprocessor",c.byref(occupancy),kernel,INT(self.threads),c.c_size_t(0))
                         print(f"compiled X{p} Z{b} regs={metrics[0]} shared={metrics[1]} local={metrics[2]} blocks/SM={occupancy.value}",flush=True)
 
-    def scan(self,seed,radius,threshold,center_x,center_z,pair,initial_cap=None,*,checkpoint=None):
+    def scan(self,seed,radius,threshold,center_x,center_z,pair,initial_cap=None,*,checkpoint=None,progress=None):
         d=self.d
         fresh=len(d.buffers)
         t0=perf_counter()
@@ -451,53 +541,103 @@ class ExactScan:
         xsize=n+INPUT+32
         zsize=ceil(n,PERIOD)*PERIOD+32
         x=d.empty(xsize*8); z=d.empty(zsize*8)
-        packed=d.empty((PERIOD+20)*packed_row_bytes(self.z_bands))
+        # Reserve the prefetched quartet past the final complete iteration,
+        # including up to three rows of alignment padding.
+        packed_rows = PERIOD + Z_PACKED_HALO
+        packed=d.empty(packed_rows*packed_row_bytes(self.z_bands))
         cap=initial_cap if initial_cap is not None else (1<<23 if threshold>=59 else 1<<25)
         q=d.empty(cap*16)
         qcount=d.empty(8)
         out=d.empty(CAPACITY*16)
         out_count=d.empty(8)
         stages=[]
+        completed_centers = 0
+        bounded_batches = checkpoint is not None or progress is not None
         try:
             d.start(self.k["terms_x"],ceil(xsize,256),256,x,INT(xlow-8),UINT(xsize))
             d.start(self.k["terms_z"],ceil(zsize,256),256,z,INT(zlow-8),UINT(zsize),U64(seed))
             d.zero(out_count)
-            xsets=[(p,len(tiles),d.alloc(tiles)) for p,tiles in zip((2,1),x_layout(n,pair,self.output_width)) if len(tiles)]
-            for offset,h in self.slab_ranges(n):
-                bands=ceil(h,PERIOD)
-                d.start(self.k["pack_z"],ceil(PERIOD+20,256),256,z,packed,UINT(offset),UINT(PERIOD+20),UINT(bands))
-                zsets=[(b,len(a),d.alloc(a)) for b,a in z_layout(h).items()]
-                tk=perf_counter()
-                while True:
-                    d.zero(qcount)
-                    for p,nx,xt in xsets:
-                        for b,nz,zt in zsets:
-                            # Short launches allow UI pause/cancel checkpoints and keep
-                            # display-driver jobs bounded on Windows.
-                            batch_width = nx if checkpoint is None else max(1, 4096 // nz)
-                            for first in range(0, nx, batch_width):
-                                count_x = min(batch_width, nx - first)
-                                tile_x = U64(xt.value + first * 8)
-                                if checkpoint is not None:
-                                    checkpoint()
-                                d.start(self.hot[p,b],count_x*nz,self.threads,x,packed,UINT(count_x),
-                                        tile_x,zt,q,qcount,UINT(cap),INT(xlow),INT(zlow+offset),
-                                        UINT(h),UINT(threshold))
-                                if checkpoint is not None:
-                                    d.call("cuCtxSynchronize")
-                    count=d.u64(qcount)
-                    if count<=cap:
-                        break
-                    d.release(q)
-                    cap=ceil(count,1<<20)*(1<<20)
-                    q=d.empty(cap*16)
-                for _,_,zt in zsets:
-                    d.release(zt)
-                td=perf_counter()
-                self.refine(x,z,q,count,out,out_count,xlow,zlow,threshold)
-                stages.append((count,td-tk,perf_counter()-td))
+            regular_planes = [(offset, height, height) for offset, height in self.slab_ranges(n)]
+            prefix = 0
+            jobs = []
+            use_vertical = (
+                threshold >= 60
+                and self.fold_packer is not None
+                and self.vertical_tail_packer is not None
+                and self.can_fold(n, pair)
+            )
+            tile_rows = VERTICAL_TILE_Z if use_vertical else TILE_Z
+            if use_vertical:
+                prefix = folded_columns(n)
+                tiles = folded_x_tiles(prefix)
+                jobs.append((self.fold_packer, FOLDED_THREADS, [(4, tiles, d.alloc(tiles))], folded_z_ranges(n), self.hot, prefix))
+            regular = []
+            for phases, tiles in zip((2, 1), x_layout(n - prefix, pair, self.output_width)):
+                if len(tiles):
+                    tiles[:, 0] += prefix
+                    regular.append((phases, tiles, d.alloc(tiles)))
+            if regular:
+                if use_vertical and all(p == 1 for p, _, _ in regular):
+                    tail_kernels = {(1, b): fn for b, fn in self.vertical_tail.items()}
+                    jobs.append((self.vertical_tail_packer, self.threads, regular, regular_planes, tail_kernels, n - prefix))
+                else:
+                    jobs.append((self.k["pack_z"], self.threads, regular, regular_planes, self.hot, n - prefix))
+            for packer, threads, xsets, planes, kernels, job_width in jobs:
+                for offset, height, span in planes:
+                    bands = ceil(height, PERIOD)
+                    d.start(packer, ceil(packed_rows, 256), 256, z, packed,
+                            UINT(offset), UINT(packed_rows), UINT(bands))
+                    zsets = [
+                        (band, len(tiles), band * int(tiles[:, 1].sum()), d.alloc(tiles))
+                        for band, tiles in z_layout(height, tile_rows).items()
+                    ]
+                    tk = perf_counter()
+                    reported_centers = 0
+                    while True:
+                        d.zero(qcount)
+                        attempt_centers = 0
+                        for phases, tiles, xt in xsets:
+                            nx = len(tiles)
+                            for band, nz, band_height, zt in zsets:
+                                # Short launches allow UI pause/cancel checkpoints and keep
+                                # display-driver jobs bounded on Windows.
+                                block_limit = 4096 * self.threads // threads
+                                batch_width = max(1, block_limit // nz) if bounded_batches else nx
+                                for first in range(0, nx, batch_width):
+                                    count_x = min(batch_width, nx - first)
+                                    tile_x = U64(xt.value + first * 8)
+                                    if checkpoint is not None:
+                                        checkpoint()
+                                    d.start(kernels[phases, band], count_x * nz, threads,
+                                            x, packed, UINT(count_x), tile_x, zt, q, qcount,
+                                            UINT(cap), INT(xlow), INT(zlow + offset), UINT(span),
+                                            UINT(threshold),
+                                            shared_bytes=Z_COPY_BYTES if phases == 4 and band == 15 else 0)
+                                    if bounded_batches:
+                                        d.call("cuCtxSynchronize")
+                                    if progress is not None:
+                                        chunk_w = phases * int(tiles[first:first + count_x, 1].sum())
+                                        attempt_centers += chunk_w * band_height
+                                        reported_centers = max(reported_centers, attempt_centers)
+                                        progress(completed_centers + reported_centers, False)
+                        count = d.u64(qcount)
+                        if count <= cap:
+                            break
+                        d.release(q)
+                        cap = ceil(count, 1 << 20) * (1 << 20)
+                        q = d.empty(cap * 16)
+                    for _, _, _, zt in zsets:
+                        d.release(zt)
+                    if checkpoint is not None:
+                        checkpoint()
+                    completed_centers += job_width * height
+                    td = perf_counter()
+                    self.refine(x, z, q, count, out, out_count, xlow, zlow, threshold)
+                    stages.append((count, td - tk, perf_counter() - td))
             final_start=perf_counter()
             while True:
+                if checkpoint is not None:
+                    checkpoint()
                 d.zero(qcount)
                 d.start(self.k["rare_groups"],ceil(n+16,256),256,z,*self.rare,q,qcount,UINT(cap),
                         INT(xlow),INT(xhigh),INT(zlow),INT(zhigh))
@@ -516,6 +656,8 @@ class ExactScan:
             a=d.download(out,(hits,4)).view(np.int32)
             result=sorted({tuple(map(int,line[:3])) for line in a})
             elapsed=perf_counter()-t0
+            if progress is not None:
+                progress(completed_centers, True)
             if self.verbose:
                 print("stages",[(n,round(s,5),round(t,5)) for n,s,t in stages],
                       "rare candidate groups",rare,"rare+read",round(perf_counter()-final_start,5),flush=True)
@@ -585,7 +727,7 @@ def main():
     experiment=ExactScan(args.cuts,resident,args.trim,args.batch,args.z_bands,wide,wide,
                          ring_rows=rows,first_slab=args.first_slab,rowloop=args.rowloop)
     try:
-        experiment.prepare(2*args.radius+1,not args.single)
+        experiment.prepare(2*args.radius+1,not args.single,threshold=args.lo)
         for _ in range(args.repeat):
             hits,sec=experiment.scan(*cfg,not args.single)
             print(f"search {sec:.5f}s {count/sec/1e9:.2f} B/s {len(hits)} hits",flush=True)

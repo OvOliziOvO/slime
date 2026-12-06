@@ -1,7 +1,7 @@
 """Packed shared-memory layout for the fused X-phase search kernels."""
 import re
 
-def tiled_ring(program, phases, bands, rows, threads):
+def tiled_ring(program, phases, bands, rows, threads, rowloop=False):
     """Interleave four successive rows by warp, without row padding."""
     stride=threads//2
     program = program.replace(".reg .b32 cold_shift,cold_word,hop;",
@@ -25,14 +25,21 @@ sub.u32 hot_offset,3,rowfrag; mad.lo.u32 hot_offset,hot_offset,16,word_base;
 """)
     # Each group of four rows uses one aligned 512-byte slab. The four
     # rows of a warp occupy different banks with no gaps between them.
-    for row in range(4):
-        prev = f"add.s32 slot, r, {row-3}; mad.lo.u32 memrow, slot, {stride}, mem;\nmad.lo.u32 xaddr, warp, 16, memrow;"
-        new = (f"add.s32 slot, r, -3; mad.lo.u32 memrow, slot, {stride}, mem;\n"
-               "mad.lo.u32 xaddr, warp, 64, memrow;")
-        if row:
-            new += f" add.u32 xaddr,xaddr,{16*row};"
-        assert program.count(prev) == 1, row
-        program = program.replace(prev, new)
+    if rowloop:
+        base = "mad.lo.u32 row_ptr,warp,16,row_ptr;"
+        step = f"add.u32 row_ptr,row_ptr,{stride};"
+        assert program.count(base) == program.count(step) == 1
+        program = program.replace(base, "mad.lo.u32 row_ptr,warp,64,row_ptr;")
+        program = program.replace(step, "add.u32 row_ptr,row_ptr,16;")
+    else:
+        for row in range(4):
+            prev = f"add.s32 slot, r, {row-3}; mad.lo.u32 memrow, slot, {stride}, mem;\nmad.lo.u32 xaddr, warp, 16, memrow;"
+            new = (f"add.s32 slot, r, -3; mad.lo.u32 memrow, slot, {stride}, mem;\n"
+                   "mad.lo.u32 xaddr, warp, 64, memrow;")
+            if row:
+                new += f" add.u32 xaddr,xaddr,{16*row};"
+            assert program.count(prev) == 1, row
+            program = program.replace(prev, new)
     prev = f"sub.s32 slot, r, rowfrag; mad.lo.u32 memrow, slot, {stride}, mem;\nmad.lo.u32 mptr, wordfrag, 4, memrow;"
     new = (f"add.s32 slot, r, -3; mad.lo.u32 memrow, slot, {stride}, mem;\n"
            "add.u32 mptr,memrow,hot_offset; add.u32 mnext,mptr,word_delta;")
@@ -68,7 +75,7 @@ sub.u32 hot_offset,3,rowfrag; mad.lo.u32 hot_offset,hot_offset,16,word_base;
     return program
 
 
-def paired_planes(program,bands,rows,threads):
+def paired_planes(program,bands,rows,threads,draw_rows=4):
     """Store two live bitmaps together so each Tensor load fetches both."""
     if bands<2:
         return program
@@ -97,7 +104,7 @@ def paired_planes(program,bands,rows,threads):
         second=f"@leader st.shared.v4.u32 [xaddr+{off_b}],{{c0,c1,c2,c3}};"
         merged=(f"@leader st.shared.v4.u32 [pair_draw+{mapped}],{{b0,c0,b1,c1}};\n"
                 f"@leader st.shared.v4.u32 [pair_draw+{mapped+16}],{{b2,c2,b3,c3}};")
-        assert program.count(first)==4 and program.count(second)==4
+        assert program.count(first) == program.count(second) == draw_rows
         program=program.replace(first,"").replace(second,merged)
         old=(f"ld.shared.u32 fragment,[mptr+{off_a}]; ld.shared.u32 next,[mnext+{off_a}];\n"
              "@shifted shf.r.wrap.b32 fragment,fragment,next,16;\n"
@@ -132,7 +139,7 @@ def paired_planes(program,bands,rows,threads):
         last=(1+bands//2)*pitch
         last_v2=bands*pitch
         store=f"@leader st.shared.v4.u32 [xaddr+{last}],{{b0,b1,b2,b3}};"
-        assert program.count(store)==4
+        assert program.count(store) == draw_rows
         program=program.replace(store,store.replace(f"+{last}]",f"+{last_v2}]"))
         # Avoid changing a paired offset when the orphan's old index
         # coincides with another pair's new address.
@@ -158,7 +165,7 @@ def paired_planes(program,bands,rows,threads):
                   scalar,program)
 
 
-def order_draw(program,bands,rows,threads):
+def order_draw(program,bands,rows,threads,draw_rows=4):
     """Write each two-column vector as soon as both masks are ready."""
     pitch=rows*threads//2
     for pair in range(bands//2):
@@ -178,7 +185,7 @@ def order_draw(program,bands,rows,threads):
         last=f"@leader st.shared.v4.u32 [pair_draw+{offset+16}],{{b2,c2,b3,c3}};\n"
         old="".join([*a,*b,first,last])
         chain=[*a[:2],*b[:2],first,*a[2:],*b[2:],last]
-        assert program.count(old)==4,pair
+        assert program.count(old) == draw_rows, pair
         program=program.replace(old,"".join(chain))
     return program
 
@@ -187,11 +194,12 @@ def order_draw(program,bands,rows,threads):
 VECTOR_THREADS = 128
 
 
-def vectorize(program, phases, bands, rows):
+def vectorize(program, phases, bands, rows, rowloop=False, *, threads=VECTOR_THREADS):
     """Give a block a compact row ring and use one vector load per bitmap pair."""
-    program=program.replace(".maxntid 256, 1, 1",f".maxntid {VECTOR_THREADS}, 1, 1")
-    program=tiled_ring(program,phases,bands,rows,VECTOR_THREADS)
+    program=program.replace(".maxntid 256, 1, 1",f".maxntid {threads}, 1, 1")
+    program=tiled_ring(program,phases,bands,rows,threads,rowloop)
     if phases==2:
-        program=paired_planes(program,bands,rows,VECTOR_THREADS)
-        program=order_draw(program,bands,rows,VECTOR_THREADS)
+        draw_rows = 1 if rowloop else 4
+        program=paired_planes(program,bands,rows,threads,draw_rows)
+        program=order_draw(program,bands,rows,threads,draw_rows)
     return program

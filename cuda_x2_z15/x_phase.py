@@ -339,7 +339,7 @@ class UnsupportedDevice(RuntimeError):
 
 
 class Driver:
-    def __init__(self, required_capability=None):
+    def __init__(self, required_capability=None, *, use_active_primary=False):
         if sys.platform == "win32":
             self.lib = c.WinDLL("nvcuda.dll", winmode=0x800)
         else:
@@ -355,7 +355,20 @@ class Driver:
         if self.arch < 61 or (required_capability is not None and self.capability != required_capability):
             raise UnsupportedDevice(f"CUDA device has SM {major.value}.{minor.value}")
         self.context=c.c_void_p()
-        self.call("cuCtxCreate_v2",c.byref(self.context),c.c_uint(0),dev)
+        self.primary_device = None
+        if use_active_primary:
+            flags, active = c.c_uint(), c.c_int()
+            self.call("cuDevicePrimaryCtxGetState", dev, c.byref(flags), c.byref(active))
+            if active.value:
+                self.call("cuDevicePrimaryCtxRetain", c.byref(self.context), dev)
+                try:
+                    self.call("cuCtxPushCurrent_v2", self.context)
+                except RuntimeError:
+                    self.call("cuDevicePrimaryCtxRelease_v2", dev)
+                    raise
+                self.primary_device = dev
+        if self.primary_device is None:
+            self.call("cuCtxCreate_v2",c.byref(self.context),c.c_uint(0),dev)
         self.modules=[]
         self.buffers=[]
 
@@ -415,10 +428,19 @@ class Driver:
         self.buffers.clear()
 
     def close(self):
-        self.free()
-        for mod in self.modules:
-            self.call("cuModuleUnload",mod)
-        self.call("cuCtxDestroy_v2",self.context)
+        try:
+            self.free()
+            for mod in self.modules:
+                self.call("cuModuleUnload",mod)
+        finally:
+            if self.primary_device is None:
+                self.call("cuCtxDestroy_v2",self.context)
+            else:
+                try:
+                    popped = c.c_void_p()
+                    self.call("cuCtxPopCurrent_v2", c.byref(popped))
+                finally:
+                    self.call("cuDevicePrimaryCtxRelease_v2", self.primary_device)
 
 
 def independent(x,z,xt,zt,groups):

@@ -1,7 +1,7 @@
 """Four exact rolling bounds sharing a carry-free packed gate."""
 
 
-def code_for(program, bands, cut, rows, trim, stride, swap, reduce_cold=False):
+def code_for(program, bands, cut, rows, trim, stride, swap, reduce_cold=False, *, folded=False):
     from .xp_scan import refine_bound
 
     marker=".reg .b32 cold_shift,cold_word,hop;"
@@ -12,6 +12,15 @@ def code_for(program, bands, cut, rows, trim, stride, swap, reduce_cold=False):
     program=program.replace(marker,marker+code)
     marker="ld.param.u32 minimum,[lo_arg];"
     program=program.replace(marker,marker+"sub.u32 quad_shift,128,minimum; mul.lo.u32 quad_bias,quad_shift,0x01010101;")
+    if folded:
+        # Keep the high-slice flags for the rest of this tile. A full 32-bit
+        # addition can carry at most one into the next byte. If this byte
+        # has no high slice, its biased total is at most 228 before that
+        # carry, so its threshold bit cannot wrap. Marked bytes are sent
+        # through the existing exact byte unpack and count.
+        loop_init = "mov.u32 r, 3; mov.u32 iter, 0; bar.sync 0;"
+        assert program.count(loop_init) == 1
+        program = program.replace(loop_init, "mov.u32 quad_marks,0;\n" + loop_init)
     covered=[]
     cold=[]
 
@@ -39,14 +48,26 @@ def code_for(program, bands, cut, rows, trim, stride, swap, reduce_cold=False):
             "mad.lo.u32 score,d1,256,d0;",
             "mad.lo.u32 old,other1,256,other0;",
             "mad.lo.u32 quad_fresh,old,65536,score;",
-            "and.b32 quad_low,quad_fresh,0x1f1f1f1f;",
-            f"add.u32 quad_upper,total{i},quad_low;",
-            f"and.b32 old,{h3},0x1f1f1f1f;",
-            f"sub.u32 total{i},quad_upper,old;",
-            f"lop3.b32 quad_marks,{h0},{h1},{h2},0xfe;",
-            f"lop3.b32 quad_marks,quad_marks,{h3},quad_fresh,0xfe;",
-            "and.b32 quad_flags,quad_upper,0x80808080;",
-            "lop3.b32 quad_flags,quad_marks,0x60606060,quad_flags,0xea;",
+        ]
+        if folded:
+            new += [
+                f"add.u32 quad_upper,total{i},quad_fresh;",
+                f"sub.u32 total{i},quad_upper,{h3};",
+                "lop3.b32 quad_marks,quad_fresh,0x60606060,quad_marks,0xea;",
+                "lop3.b32 quad_flags,quad_upper,0x80808080,quad_marks,0xea;",
+            ]
+        else:
+            new += [
+                "and.b32 quad_low,quad_fresh,0x1f1f1f1f;",
+                f"add.u32 quad_upper,total{i},quad_low;",
+                f"and.b32 old,{h3},0x1f1f1f1f;",
+                f"sub.u32 total{i},quad_upper,old;",
+                f"lop3.b32 quad_marks,{h0},{h1},{h2},0xfe;",
+                f"lop3.b32 quad_marks,quad_marks,{h3},quad_fresh,0xfe;",
+                "and.b32 quad_flags,quad_upper,0x80808080;",
+                "lop3.b32 quad_flags,quad_marks,0x60606060,quad_flags,0xea;",
+            ]
+        new += [
             "setp.ne.and.u32 quad_pass,quad_flags,0,!invalid;",
         ]
         # For the Tensor correction, every lane participates.
@@ -71,7 +92,7 @@ def code_for(program, bands, cut, rows, trim, stride, swap, reduce_cold=False):
                 f"@quad_pass bra ResumeQuad_{i};",
             ]
         for field,band in enumerate((i,i+1,j,j+1)):
-            b=refine_bound(band,bands,cut,rows,trim,stride,0,swap)
+            b=refine_bound(band,bands,cut,rows,trim,stride,0,swap,folded=folded)
             assert "and.b32 bound,upper_pair,65535;" in b
             mask=0xff<<(field*8)
             select=0x0040+0x11*field
@@ -119,8 +140,8 @@ dp4a.u32.u32 bound,counts,0x01010101,slice;
             f"setp.ne.and.u32 skip_pair,gate_flags,0,!invalid; @skip_pair bra ColdPair_{i};\n"
             f"ResumePair_{i}:\n"
         )
-        refine = refine_bound(i, bands, cut, rows, trim, stride, 0, swap, merge_orphan=True)
-        refine += refine_bound(other, bands, cut, rows, trim, stride, 1, swap, merge_orphan=True)
+        refine = refine_bound(i, bands, cut, rows, trim, stride, 0, swap, merge_orphan=True, folded=folded)
+        refine += refine_bound(other, bands, cut, rows, trim, stride, 1, swap, merge_orphan=True, folded=folded)
         cold.append(f"ColdPair_{i}:\nsub.u32 upper_pair,upper_pair,gate_bias;\n{refine}bra ResumePair_{i};\n")
         program = program.replace(prior, new)
         covered.extend((i, other))

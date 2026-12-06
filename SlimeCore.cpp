@@ -10,7 +10,15 @@
 #include <chrono>
 #if defined(_MSC_VER)
 #include <intrin.h>
+#endif
+#if defined(_MSC_VER) || defined(__AVX2__)
 #include <immintrin.h>
+#endif
+
+#if defined(_WIN32)
+#define SLIME_API __declspec(dllexport)
+#else
+#define SLIME_API __attribute__((visibility("default")))
 #endif
 
 static std::atomic<int> g_cancel_requested{0};
@@ -205,6 +213,17 @@ inline bool betterChunk(const ChunkResult& a, const ChunkResult& b) {
     return a.center_z < b.center_z;
 }
 
+using ChunkHeap = std::priority_queue<ChunkResult>;
+
+static void retain_chunk(ChunkHeap& heap, const ChunkResult& chunk, size_t capacity) {
+    if (heap.size() < capacity) {
+        heap.push(chunk);
+    } else if (betterChunk(chunk, heap.top())) {
+        heap.pop();
+        heap.push(chunk);
+    }
+}
+
 inline bool checkSlime(int64_t seed, int64_t x, int64_t z) {
     uint32_t ux = (uint32_t)(int32_t)x;
     uint32_t uz = (uint32_t)(int32_t)z;
@@ -230,6 +249,23 @@ inline bool checkSlime(int64_t seed, int64_t x, int64_t z) {
         return (v == 0);
     }
 }
+
+static bool cpu_scan_ready() {
+    while (g_pause_requested.load(std::memory_order_relaxed) &&
+           !g_cancel_requested.load(std::memory_order_relaxed))
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return !g_cancel_requested.load(std::memory_order_relaxed);
+}
+
+static void cpu_scan_progress(int value) {
+    int previous = g_progress.load(std::memory_order_relaxed);
+    while (previous < value &&
+           !g_progress.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {}
+}
+
+#if defined(__AVX2__) || (defined(_MSC_VER) && defined(_M_AVX2))
+#include "SlimeCpuBitmap.h"
+#endif
 
 void build_chunk_cache(int64_t seed, int64_t ox, int64_t oz, uint32_t chunk_cache[21], int64_t& base_cx, int64_t& base_cz) {
     base_cx = floor_div16(ox) - 10;
@@ -338,30 +374,30 @@ int32_t calc_spawnable_spaces(int64_t seed, int64_t ox, int64_t oz, int32_t afk_
 }
 
 extern "C" {
-    __declspec(dllexport) void request_cancel() {
+    SLIME_API void request_cancel() {
         g_cancel_requested.store(1, std::memory_order_relaxed);
         g_pause_requested.store(0, std::memory_order_relaxed);
     }
 
-    __declspec(dllexport) void request_pause() {
+    SLIME_API void request_pause() {
         g_pause_requested.store(1, std::memory_order_relaxed);
     }
 
-    __declspec(dllexport) void resume_search() {
+    SLIME_API void resume_search() {
         g_pause_requested.store(0, std::memory_order_relaxed);
     }
 
-    __declspec(dllexport) void reset_cancel() {
+    SLIME_API void reset_cancel() {
         g_cancel_requested.store(0, std::memory_order_relaxed);
         g_pause_requested.store(0, std::memory_order_relaxed);
         g_progress.store(0, std::memory_order_relaxed);
     }
 
-    __declspec(dllexport) int32_t get_progress() {
+    SLIME_API int32_t get_progress() {
         return g_progress.load(std::memory_order_relaxed);
     }
 
-    __declspec(dllexport) void set_y_scan_config(int32_t enabled, int32_t platform_y, int32_t y_min, int32_t y_max, int32_t y_step) {
+    SLIME_API void set_y_scan_config(int32_t enabled, int32_t platform_y, int32_t y_min, int32_t y_max, int32_t y_step) {
         g_y_scan_enabled.store(enabled ? 1 : 0, std::memory_order_relaxed);
         g_platform_y = platform_y;
         g_y_min = y_min;
@@ -396,167 +432,160 @@ extern "C" {
         const int64_t num_tasks_z = (grid_width + SUBGRID - 1) / SUBGRID;
         const int64_t total_tasks = num_tasks_x * num_tasks_z;
 
-        int32_t z_bounds[17];
-        for (int32_t dx = -8; dx <= 8; ++dx) {
-            int32_t max_dz = 0;
-            while (dx * dx + (max_dz + 1) * (max_dz + 1) <= 68) max_dz++;
-            z_bounds[dx + 8] = max_dz;
-        }
-
-        std::priority_queue<ChunkResult> global_top;
+        ChunkHeap global_top;
         int64_t absolute_total_found = 0;
-        int64_t rd_min_sq = rd_min * rd_min;
-        const bool use_square_prefilter = min_size >= 25;
+        const int64_t rd_min_sq = rd_min * rd_min;
+
+        #if defined(__AVX2__) || (defined(_MSC_VER) && defined(_M_AVX2))
+        // Small areas finish quickly with the prefix scan and avoid building redraw tables.
+        if (min_size >= 48 && grid_width >= 4097 && grid_width <= 3750001) {
+            bitmap_scan::run(seed, int(grid_width), search_min_x, search_min_z,
+                             search_center_x, search_center_z, rd_min_sq, min_size, max_size,
+                             max_results, global_top, absolute_total_found);
+        } else
+        #endif
+        {
+            int32_t z_bounds[17];
+            for (int32_t dx = -8; dx <= 8; ++dx) {
+                int32_t max_dz = 0;
+                while (dx * dx + (max_dz + 1) * (max_dz + 1) <= 68) max_dz++;
+                z_bounds[dx + 8] = max_dz;
+            }
+
+            const bool use_square_prefilter = min_size >= 25;
+            std::atomic<int64_t> next_tile{0};
 
         #pragma omp parallel
-        {
-            std::priority_queue<ChunkResult> local_heap;
-            int64_t local_total_found = 0;
-            std::vector<short> z_prefix((SUBGRID + 16) * (SUBGRID + 16));
-            std::vector<uint32_t> square_prefix((SUBGRID + 17) * (SUBGRID + 17));
-            std::vector<int64_t> z_components(SUBGRID + 16);
+            {
+                ChunkHeap local_heap;
+                int64_t local_total_found = 0;
+                std::vector<short> z_prefix((SUBGRID + 16) * (SUBGRID + 16));
+                std::vector<uint32_t> square_prefix((SUBGRID + 17) * (SUBGRID + 17));
+                std::vector<int64_t> z_components(SUBGRID + 16);
 
-            #pragma omp for schedule(dynamic, 1)
-            for (int64_t task_idx = 0; task_idx < total_tasks; ++task_idx) {
-                while (g_pause_requested.load(std::memory_order_relaxed) &&
-                       !g_cancel_requested.load(std::memory_order_relaxed))
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                if (g_cancel_requested.load(std::memory_order_relaxed)) continue;
-                if ((task_idx & 15) == 0) {
-                    int32_t pct = 1 + (int32_t)((task_idx * 79) / std::max<int64_t>(1, total_tasks));
-                    int32_t old = g_progress.load(std::memory_order_relaxed);
-                    if (pct > old) g_progress.store(pct, std::memory_order_relaxed);
-                }
-                int64_t cx_start = search_min_x + (task_idx % num_tasks_x) * SUBGRID;
-                int64_t cz_start = search_min_z + (task_idx / num_tasks_x) * SUBGRID;
-                int64_t cx_end = std::min(cx_start + SUBGRID - 1, search_max_x);
-                int64_t cz_end = std::min(cz_start + SUBGRID - 1, search_max_z);
+                while (cpu_scan_ready()) {
+                    const int64_t task_idx = next_tile.fetch_add(1, std::memory_order_relaxed);
+                    if (task_idx >= total_tasks) break;
+                    if ((task_idx & 15) == 0)
+                        cpu_scan_progress(1 + int(task_idx * 79 / total_tasks));
+                    int64_t cx_start = search_min_x + (task_idx % num_tasks_x) * SUBGRID;
+                    int64_t cz_start = search_min_z + (task_idx / num_tasks_x) * SUBGRID;
+                    int64_t cx_end = std::min(cx_start + SUBGRID - 1, search_max_x);
+                    int64_t cz_end = std::min(cz_start + SUBGRID - 1, search_max_z);
 
-                int64_t px_start = cx_start - 8;
-                int64_t pz_start = cz_start - 8;
-                int64_t px_end = cx_end + 8;
-                int64_t pz_end = cz_end + 8;
-                int64_t W = px_end - px_start + 1;
-                int64_t H = pz_end - pz_start + 1;
+                    int64_t px_start = cx_start - 8;
+                    int64_t pz_start = cz_start - 8;
+                    int64_t px_end = cx_end + 8;
+                    int64_t pz_end = cz_end + 8;
+                    int64_t W = px_end - px_start + 1;
+                    int64_t H = pz_end - pz_start + 1;
 
-                for (int64_t j = 0; j < H; ++j) {
-                    uint32_t uz = (uint32_t)(int32_t)(pz_start + j);
-                    z_components[j] = (uint64_t)(int32_t)(uz * uz) * 0x4307a7ULL + (uint64_t)(int32_t)(uz * 0x5f24fU);
-                }
-
-                for (int64_t i = 0; i < W; ++i) {
-                    uint32_t ux = (uint32_t)(int32_t)(px_start + i);
-                    uint64_t x_part = seed + (uint64_t)(int32_t)(ux * ux * 0x4c1906U) + (uint64_t)(int32_t)(ux * 0x5ac0dbU);
-                    short row_sum = 0;
-                    int64_t j = 0;
-#if defined(__AVX2__) || (defined(_MSC_VER) && defined(_M_AVX2))
-                    const __m256i vx = _mm256_set1_epi64x((long long)x_part);
-                    const __m256i scramble = _mm256_set1_epi64x(0x3ad8025fULL ^ 0x5DEECE66DULL);
-                    for (; j + 8 <= H; j += 8) {
-                        __m256i z4a = _mm256_loadu_si256((const __m256i*)(z_components.data() + j));
-                        __m256i z4b = _mm256_loadu_si256((const __m256i*)(z_components.data() + j + 4));
-                        __m256i rnd_a = lcg_first4(_mm256_xor_si256(_mm256_add_epi64(vx, z4a), scramble));
-                        __m256i rnd_b = lcg_first4(_mm256_xor_si256(_mm256_add_epi64(vx, z4b), scramble));
-                        int32_t slime_mask_a = slime_mask4_from_lcg(rnd_a);
-                        int32_t slime_mask_b = slime_mask4_from_lcg(rnd_b);
-                        short* out = z_prefix.data() + i * H + j;
-                        append_prefix4(out, row_sum, slime_mask_a);
-                        append_prefix4(out + 4, row_sum, slime_mask_b);
+                    for (int64_t j = 0; j < H; ++j) {
+                        uint32_t uz = (uint32_t)(int32_t)(pz_start + j);
+                        z_components[j] = (uint64_t)(int32_t)(uz * uz) * 0x4307a7ULL + (uint64_t)(int32_t)(uz * 0x5f24fU);
                     }
-                    for (; j + 4 <= H; j += 4) {
-                        __m256i z4 = _mm256_loadu_si256((const __m256i*)(z_components.data() + j));
-                        __m256i states = _mm256_xor_si256(_mm256_add_epi64(vx, z4), scramble);
-                        __m256i rnd = lcg_first4(states);
-                        int32_t slime_mask = slime_mask4_from_lcg(rnd);
-                        append_prefix4(z_prefix.data() + i * H + j, row_sum, slime_mask);
-                    }
-#endif
-                    for (; j < H; ++j) {
-                        uint64_t s = x_part + z_components[j];
-                        // The initial 48-bit mask is redundant: the following
-                        // multiply is reduced modulo 2^48.
-                        uint64_t rnd = (s ^ 0x3ad8025fLL) ^ 0x5DEECE66DULL;
-                        rnd = (rnd * 0x5DEECE66DULL + 0xBULL) & 0xFFFFFFFFFFFFULL;
-                        row_sum += (short)slime_from_first_lcg(rnd);
-                        z_prefix[i * H + j] = row_sum;
-                    }
-                }
 
-                int64_t prefix_stride = H + 1;
-                if (use_square_prefilter) {
-                    std::fill_n(square_prefix.data(), prefix_stride, 0U);
                     for (int64_t i = 0; i < W; ++i) {
-                        uint32_t* current = square_prefix.data() + (i + 1) * prefix_stride;
-                        const uint32_t* previous = square_prefix.data() + i * prefix_stride;
-                        current[0] = 0;
-                        for (int64_t j = 0; j < H; ++j) {
-                            current[j + 1] = previous[j + 1] + (uint32_t)z_prefix[i * H + j];
+                        uint32_t ux = (uint32_t)(int32_t)(px_start + i);
+                        uint64_t x_part = seed + (uint64_t)(int32_t)(ux * ux * 0x4c1906U) + (uint64_t)(int32_t)(ux * 0x5ac0dbU);
+                        short row_sum = 0;
+                        int64_t j = 0;
+#if defined(__AVX2__) || (defined(_MSC_VER) && defined(_M_AVX2))
+                        const __m256i vx = _mm256_set1_epi64x((long long)x_part);
+                        const __m256i scramble = _mm256_set1_epi64x(0x3ad8025fULL ^ 0x5DEECE66DULL);
+                        for (; j + 8 <= H; j += 8) {
+                            __m256i z4a = _mm256_loadu_si256((const __m256i*)(z_components.data() + j));
+                            __m256i z4b = _mm256_loadu_si256((const __m256i*)(z_components.data() + j + 4));
+                            __m256i rnd_a = lcg_first4(_mm256_xor_si256(_mm256_add_epi64(vx, z4a), scramble));
+                            __m256i rnd_b = lcg_first4(_mm256_xor_si256(_mm256_add_epi64(vx, z4b), scramble));
+                            int32_t slime_mask_a = slime_mask4_from_lcg(rnd_a);
+                            int32_t slime_mask_b = slime_mask4_from_lcg(rnd_b);
+                            short* out = z_prefix.data() + i * H + j;
+                            append_prefix4(out, row_sum, slime_mask_a);
+                            append_prefix4(out + 4, row_sum, slime_mask_b);
+                        }
+                        for (; j + 4 <= H; j += 4) {
+                            __m256i z4 = _mm256_loadu_si256((const __m256i*)(z_components.data() + j));
+                            __m256i states = _mm256_xor_si256(_mm256_add_epi64(vx, z4), scramble);
+                            __m256i rnd = lcg_first4(states);
+                            int32_t slime_mask = slime_mask4_from_lcg(rnd);
+                            append_prefix4(z_prefix.data() + i * H + j, row_sum, slime_mask);
+                        }
+#endif
+                        for (; j < H; ++j) {
+                            uint64_t s = x_part + z_components[j];
+                            // The initial 48-bit mask is redundant: the following
+                            // multiply is reduced modulo 2^48.
+                            uint64_t rnd = (s ^ 0x3ad8025fLL) ^ 0x5DEECE66DULL;
+                            rnd = (rnd * 0x5DEECE66DULL + 0xBULL) & 0xFFFFFFFFFFFFULL;
+                            row_sum += (short)slime_from_first_lcg(rnd);
+                            z_prefix[i * H + j] = row_sum;
                         }
                     }
-                }
 
-                for (int64_t cx = cx_start; cx <= cx_end; ++cx) {
-                    while (g_pause_requested.load(std::memory_order_relaxed) &&
-                           !g_cancel_requested.load(std::memory_order_relaxed))
-                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                    if (g_cancel_requested.load(std::memory_order_relaxed)) break;
-                    int64_t xi = cx - px_start;
-                    for (int64_t cz = cz_start; cz <= cz_end; ++cz) {
-                        if (rd_min > 0) {
-                            const int64_t dx = cx - (int64_t)search_center_x;
-                            const int64_t dz = cz - (int64_t)search_center_z;
-                            if (dx * dx + dz * dz < rd_min_sq) continue;
+                    int64_t prefix_stride = H + 1;
+                    if (use_square_prefilter) {
+                        std::fill_n(square_prefix.data(), prefix_stride, 0U);
+                        for (int64_t i = 0; i < W; ++i) {
+                            uint32_t* current = square_prefix.data() + (i + 1) * prefix_stride;
+                            const uint32_t* previous = square_prefix.data() + i * prefix_stride;
+                            current[0] = 0;
+                            for (int64_t j = 0; j < H; ++j) {
+                                current[j + 1] = previous[j + 1] + (uint32_t)z_prefix[i * H + j];
+                            }
                         }
-                        int64_t zi = cz - pz_start;
+                    }
 
-                        if (use_square_prefilter) {
-                            int64_t x0 = xi - 8, x1 = xi + 9;
-                            int64_t z0 = zi - 8, z1 = zi + 9;
-                            uint32_t square_count =
-                                square_prefix[x1 * prefix_stride + z1]
-                                - square_prefix[x0 * prefix_stride + z1]
-                                - square_prefix[x1 * prefix_stride + z0]
-                                + square_prefix[x0 * prefix_stride + z0];
-                            if (square_count < (uint32_t)min_size) continue;
-                            // The 17x17 square has exactly 68 cells outside the
-                            // radius-squared <= 68 scan mask.
-                            if (square_count > (uint32_t)(max_size + 68)) continue;
-                        }
+                    for (int64_t cx = cx_start; cx <= cx_end; ++cx) {
+                        if (!cpu_scan_ready()) break;
+                        int64_t xi = cx - px_start;
+                        for (int64_t cz = cz_start; cz <= cz_end; ++cz) {
+                            if (rd_min > 0) {
+                                const int64_t dx = cx - (int64_t)search_center_x;
+                                const int64_t dz = cz - (int64_t)search_center_z;
+                                if (dx * dx + dz * dz < rd_min_sq) continue;
+                            }
+                            int64_t zi = cz - pz_start;
 
-                        int32_t total = 0;
+                            if (use_square_prefilter) {
+                                int64_t x0 = xi - 8, x1 = xi + 9;
+                                int64_t z0 = zi - 8, z1 = zi + 9;
+                                uint32_t square_count =
+                                    square_prefix[x1 * prefix_stride + z1]
+                                    - square_prefix[x0 * prefix_stride + z1]
+                                    - square_prefix[x1 * prefix_stride + z0]
+                                    + square_prefix[x0 * prefix_stride + z0];
+                                if (square_count < (uint32_t)min_size) continue;
+                                // The 17x17 square has exactly 68 cells outside the
+                                // radius-squared <= 68 scan mask.
+                                if (square_count > (uint32_t)(max_size + 68)) continue;
+                            }
 
-                        for (int32_t dx = -8; dx <= 8; ++dx) {
-                            int64_t rx = xi + dx;
-                            int32_t mdz = z_bounds[dx+8];
-                            int64_t zl = zi - mdz - 1, zr = zi + mdz;
-                            total += (int32_t)z_prefix[rx * H + zr] - (zl >= 0 ? (int32_t)z_prefix[rx * H + zl] : 0);
-                        }
+                            int32_t total = 0;
 
-                        if (total >= min_size && total <= max_size) {
-                            local_total_found++;
-                            ChunkResult candidate{total, cx * 16 + 8, cz * 16 + 8};
-                            if (local_heap.size() < (size_t)max_results) {
-                                local_heap.push(candidate);
-                            } else if (betterChunk(candidate, local_heap.top())) {
-                                local_heap.pop();
-                                local_heap.push(candidate);
+                            for (int32_t dx = -8; dx <= 8; ++dx) {
+                                int64_t rx = xi + dx;
+                                int32_t mdz = z_bounds[dx+8];
+                                int64_t zl = zi - mdz - 1, zr = zi + mdz;
+                                total += (int32_t)z_prefix[rx * H + zr] - (zl >= 0 ? (int32_t)z_prefix[rx * H + zl] : 0);
+                            }
+
+                            if (total >= min_size && total <= max_size) {
+                                local_total_found++;
+                                ChunkResult candidate{total, cx * 16 + 8, cz * 16 + 8};
+                                retain_chunk(local_heap, candidate, max_results);
                             }
                         }
                     }
                 }
-            }
 
             #pragma omp critical
-            {
-                absolute_total_found += local_total_found;
-                while (!local_heap.empty()) {
-                    if (global_top.size() < (size_t)max_results) {
-                        global_top.push(local_heap.top());
-                    } else if (betterChunk(local_heap.top(), global_top.top())) {
-                        global_top.pop();
-                        global_top.push(local_heap.top());
+                {
+                    absolute_total_found += local_total_found;
+                    while (!local_heap.empty()) {
+                        retain_chunk(global_top, local_heap.top(), max_results);
+                        local_heap.pop();
                     }
-                    local_heap.pop();
                 }
             }
         }
@@ -631,7 +660,7 @@ extern "C" {
         return absolute_total_found;
     }
 
-    __declspec(dllexport) int64_t search_slime_clusters(
+    SLIME_API int64_t search_slime_clusters(
         int64_t seed, int64_t rd_max, int32_t min_size, int32_t max_size, int64_t rd_min,
         ExtChunkResult* results_buffer, int32_t max_results, int32_t threads, int32_t precise_afk
     ) {
@@ -640,7 +669,7 @@ extern "C" {
             results_buffer, max_results, threads, precise_afk);
     }
 
-    __declspec(dllexport) int64_t search_slime_clusters_centered(
+    SLIME_API int64_t search_slime_clusters_centered(
         int64_t seed, int64_t rd_max, int32_t min_size, int32_t max_size, int64_t rd_min,
         int32_t search_center_x, int32_t search_center_z,
         ExtChunkResult* results_buffer, int32_t max_results, int32_t threads, int32_t precise_afk
@@ -651,7 +680,7 @@ extern "C" {
     }
 
 
-    __declspec(dllexport) void score_candidates_precise(
+    SLIME_API void score_candidates_precise(
         int64_t seed, ExtChunkResult* results_buffer, int32_t count, int32_t threads, int32_t scan_xz
     ) {
         if (!results_buffer || count <= 0) return;
@@ -725,7 +754,7 @@ extern "C" {
         g_progress.store(99, std::memory_order_relaxed);
     }
 
-    __declspec(dllexport) void refine_candidates_y(int64_t seed, ExtChunkResult* results_buffer, int32_t count, int32_t threads) {
+    SLIME_API void refine_candidates_y(int64_t seed, ExtChunkResult* results_buffer, int32_t count, int32_t threads) {
         if (!results_buffer || count <= 0) return;
         if (threads <= 0) threads = 1;
         omp_set_num_threads(threads);

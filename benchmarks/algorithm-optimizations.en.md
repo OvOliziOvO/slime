@@ -1,63 +1,64 @@
-# SlimeFinder algorithm optimizations
+# SlimeFinder Algorithm Optimizations
 
 [English README](../README.md) · [简体中文](algorithm-optimizations.zh-CN.md)
 
-Each candidate AFK spot needs an exact count over **221 chunks**. At world scale, many candidates share the same chunks. SlimeFinder reuses their counts, shares parts of Java's random-number calculation across distant coordinates, and batches the counting on the GPU.
+Every candidate AFK position requires an exact count over **221 chunks** ($\Delta x^2 + \Delta z^2 \le 68$). Across a full world of **14.06 trillion candidate centers**, runtime is dominated by three bottlenecks: `92.3%` footprint overlap between adjacent centers, Java RNG division overhead, and instruction/memory stalls on the GPU or CPU.
 
-## Most Java first draws need no division
+On the same RTX 3060 Laptop (140W), SlimeFinder V1.3 advances pure GPU full-world throughput from roughly `108 B/s` to **`1.953 T/s` (`7.200 s` median)**, and upgrades the multi-threaded CPU engine from `1.8 B/s` to **`104.2 B/s` (`134.9 s` full world)** while staying bit-exact with Java's `Random.nextInt(10)`.
 
-Slime chunks still follow Java's coordinate formula and `Random.nextInt(10)`. The X and Z terms are precomputed separately and combined with the world seed. The 32-bit products follow Java's overflow rules, and the LCG retains the low 48 bits, including for negative and distant coordinates.
+## 1. Division-Free First Draw & Separated Rare Redraws
 
-Almost every chunk needs only the first draw. Outside Java's rejection range, a multiplication and threshold comparison replace division by 10; only an even result can be a hit. The mask before the first LCG multiplication can also be omitted because the product's low 48 bits do not depend on higher input bits. The rare rejected draws still follow Java's full rules.
+Slime chunk classification follows Minecraft Java Edition's exact coordinate polynomial and `java.util.Random.nextInt(10)`. X and Z coordinate terms are precomputed independently, preserving Java's signed 32-bit overflow and 48-bit LCG semantics.
 
-## Rolling windows reject most candidates early
+- **Fast first-draw filter**: Outside Java's rejection range, only even draws can be divisible by 10; a fixed-point multiply and threshold comparison replaces division by 10 completely.
+- **Separated redraw pass (`rare_groups`)**: The tiny fraction of states that enter Java's rejection range (`bits >= 2,147,483,640`) and eventually yield a slime chunk are pre-enumerated and bucketed by high bits. The main scan stays completely branch-free; a final pass recovers affected X coordinates via a mod-256 inverse table and Newton lifting, then re-evaluates only impacted centers for exact Java parity.
 
-Neighboring AFK spots have heavily overlapping footprints. As the square window moves, the scanner subtracts the counts that leave and adds the counts that enter. The square includes every chunk in the circle, so a square count below the threshold rules out the candidate before the exact circle count.
+## 2. Rolling Bounding Boxes & Octagonal Corner Clipping
 
-The general GPU path first shares an **18×18** bound across a **2×2 group of centers**, then extends the grouping to four centers per row and **4×4** groups. The large, high-threshold path covers 16 centers with one **20×20** bounding box. For groups that pass, it subtracts **40 cells** on four outer rows that lie outside every candidate circle.
+Adjacent candidate centers share **204 of 221 chunks** (`92.3%` overlap).
 
-A **20×17** strip bound then rejects individual rows within the group. High-threshold kernels tighten the bound again by removing pairs of outer corners, checking between steps whether the remaining count is already too small. At threshold 60, many groups can stop after the first three corner pairs. Bounds only reject impossible candidates; surviving centers still receive the exact 221-chunk count.
+- Groups of **4×4 = 16 neighboring centers** share a single **20×20 bounding box**, updated every 4 rows as a rolling window. Over `99.9%` of groups are eliminated before detailed checks.
+- Surviving groups first subtract the **40 cells** on the four outer rows (and up to 60 total corner cells, tightening `400 → 340`) that no candidate circle in the 4×4 group can touch. Only groups still clearing the threshold undergo exact 221-chunk scoring.
 
-## Bitmaps and Tensor Cores count several rows together
+## 3. Dual-Axis Phase Reuse & Low-18-Bit 4-Phase Folding
 
-Each of a warp's 32 GPU threads evaluates one chunk. A `ballot` packs their results into a 32-bit word. Intersecting that bitmap with a window mask and counting set bits gives the number of hits inside the mask. The general kernel keeps these bitmaps in a shared-memory ring, updating rolling counts as new rows arrive instead of rereading each complete window.
+Java's chunk coordinate formula exhibits exact low-bit periodicity and parity alternation:
 
-Later kernels generate four rows together, combining synchronization and updates. For the **20×20** bound, each batch retains its incoming **20×4** count and subtracts the batch that leaves five steps later. High-threshold kernels also use binary Tensor Core instructions to perform several `AND + popcount` operations together and feed the results into the rolling totals. Four-row generation, cached history, and matrix counting reduce repeated bitmap reads.
+- **Z-axis `131,072 (2¹⁷)` parity complementarity**: Stepping Z by `2¹⁷` preserves the low 17 bits while flipping bit 17, giving paired positions opposite first-draw parity. Only the even side requires the remaining divisibility test, cutting bitmap generation and mod-10 work in half.
+- **Dual-axis `2X × 15Z` checkerboard reuse**: Stepping X by `2¹⁷` flips parity as well, and stepping both X and Z cancels the flip. Sharing one low-bit LCG stage across 2 X phases and up to 15 Z bands pushed throughput past `1 T/s`.
+- **Low-18-bit 4-phase X folding & `cp.async` double buffering**: Stepping X by `2 × 131,072 = 262,144 (2¹⁸)` preserves the low 18 bits, carry, and first-draw parity identically, allowing one low-bit pass to serve 4 X phases simultaneously. A 512-byte shared-memory `z_pipe` double buffer driven by hardware `cp.async` prefetches the next 4 Z rows while computing the current 4 rows, hiding global memory latency.
 
-## Six Z bands share RNG work and pair by parity
+## 4. 4-in-1 Carry-Free Scoreboard & Hot/Cold Split
 
-Java's coordinate formula gives the Z seed term the same low 16 bits every **65,536 chunks**. The early six-band kernel reused the low multiplication across those bands. At a spacing of **131,072 chunks**, paired positions have opposite parity on Java's first draw. Only the even first draw needs the remaining divisibility check for a first-draw hit.
+- Four rolling bounds (2 X phases × 2 Z bands) are packed into the four bytes of a single 32-bit register with a preloaded bias `quad_bias = 128 - threshold` (`68` at threshold 60).
+- Whenever any byte's true count reaches the threshold, its biased value reaches `≥ 128` and sets `Bit 7`. A single 32-bit integer add updates all four bands and a single `& 0x80808080` tests all four bounds simultaneously, reducing local memory spill to **`0 B`**.
+- The `< 0.1%` corner-clipping and queueing logic is moved out of the hot loop into a cold tail that reuses binary Tensor Core instructions to subtract outer corner rows in parallel.
 
-Three band pairs also share one bitmap that identifies the parity side. Each pair stores one more bitmap for hits. This reduces six bitmaps to four in the six-band design and cuts bitmap generation and reads.
+## 5. V1.3 Breakthrough: Vertical Bitmaps, `f16x2` Filtering & Interleaved Pipeline
 
-## Two X phases use the same relation along both axes
+Building on the `1.555 T/s` folded kernel, V1.3 introduces three architectural upgrades that bring RTX 3060 Laptop pure GPU throughput to **`1.953 T/s` (`7.200 s`)**:
 
-A shift of **131,072 chunks** along X also flips the first-draw parity. Shifting along both X and Z cancels the flips. One low-bit calculation can therefore serve two X phases and multiple Z bands. The dual-X path reached eight Z bands first, moved to twelve with packed rolling totals and fused Tensor counts, and reached fifteen by grouping full and partial bands more efficiently.
+1. **Vertical `4Z × 2X` byte-packed bitmaps (`vertical_scan.py`)**:
+   - Instead of packing row bitmaps across a warp with `vote.ballot`, each thread independently packs a vertical `4Z × 2X` block into 1 byte and writes it with `st.shared.u16`.
+   - Consumers load paired words with vector shared loads and `prmt.b32` directly into `mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32.and.popc`, eliminating cross-lane ballot packing overhead.
+2. **Half-precision `f16x2` parallel threshold filtering**:
+   - The upper 16 bits of two fixed-point remainders are packed with `prmt.b32` and tested together in a single `set.ge.u32.f16x2` instruction, offloading comparison pressure from the integer ALU pipeline onto the FP16 unit.
+3. **Producer/consumer interleaving (`j13`), dual-band instruction scheduling (`sched2`) & 4-group batch testing (`g4`)**:
+   - Tensor Core consumption of the previous bitmap quartet is interleaved between the row-generation steps of the current quartet, keeping integer/FP16 and Tensor Core pipelines busy concurrently.
+   - Four 4-in-1 scoreboards are OR-reduced before a single warp-wide `vote.any` branch (covering 16 bands per check), paired with `TILE_Z = 16,384`, compiling with **zero register spill** across `sm_86`, `sm_89`, and `sm_120`.
 
-The dual-X kernel first swaps the two phases according to the parity result, so one parity bitmap decides which side can match. Two paired Z bands and both X phases can then share a binary Tensor count. For the final unpaired Z band, the kernel reuses the parity selection rather than generating an unnecessary second bitmap.
+> **GTX 10 to RTX 50 adaptation**: RTX 30 (`sm_86`), RTX 40 (`sm_89`), and RTX 50 (`sm_120`) ship with 37 precompiled modules each (including the vertical interleaved Tensor Core kernels). GTX 10 (`sm_61`) and GTX 16 / RTX 20 (`sm_75`) lower binary MMA instructions via `scalar_mma.py` into warp shuffles and `popc.b32`, preserving identical exact results across every supported GPU generation.
 
-## Packed bounds leave detailed checks to fewer groups
+## 6. V1.3 AVX2 CPU Bitmap Engine (`SlimeCpuBitmap.h`)
 
-The rolling totals of two Z bands first share the two halves of a 32-bit word, updating incoming and outgoing counts together. A later version packs four bounds—two X phases by two Z bands—into four bytes. Each byte carries compact history and a threshold bias; its high bit indicates whether that bound might pass.
+V1.3 brings the same phase-reuse and bitmap principles to x86-64 CPUs (`SlimeCore.cpp` + `SlimeCpuBitmap.h`), replacing the legacy per-cell prefix-sum scan for large high-threshold searches:
 
-Most groups leave at this point. Only the remaining groups enter a separate cold path, where Tensor Cores remove invalid cells on four outer rows together before further corner clipping. If a packed count cannot safely represent the full value, the kernel reconstructs the complete count and uses the original clipping path. Keeping the common rolling updates on the hot path reduces branches, register pressure, and detailed checks.
+- **AVX2 8-wide generation with phase parity reuse**: Evaluates 8 columns per vector using the `2¹⁷` parity complementarity along X and Z, writing 128-bit row bitmaps directly.
+- **`pshufb` rolling bounds & hardware `popcnt64` refinement**: Counts 4-row bit blocks via `_mm256_shuffle_epi8`, checks 28 `4×4` groups simultaneously with saturating byte arithmetic, and refines surviving groups with 6-pair corner clipping and exact 221-chunk `popcnt64` scoring.
+- **Separated Java redraw correction**: Uses the same 48-bit bucketed rejection table and mod-256 Newton lifting as the GPU backend, reaching **`102–104 B/s`** on 16–18 CPU threads (full world in `135–138 s`, **~57× faster** than the previous `~1.8 B/s` CPU scan) with exact `9/9` parity against CUDA.
 
-## Four-row interleaving reduces reads and barriers
+## Development Milestones
 
-The fifteen-band kernel interleaves four rows of bitmaps by warp. A **24-row** ring holds the 20 active rows and leaves four slots for incoming writes. Paired bitmaps occupy adjacent locations; the producer writes each two-column pair as soon as it is ready, and the counter reads both bitmaps with a vector load.
+![SlimeFinder optimization history from approximately 108 B/s to 1.953 T/s](optimization-history.en.svg)
 
-Full bands and partial tails are grouped by their actual height, with the last unpaired band handled separately. Near full-world width, the scanner can also split the full section into two fourteen-band groups to avoid leaving an unmatched band in both. Sharing more work across bands and reducing synchronization and memory reads within each batch contributed to the last speedups.
-
-## The final count follows Java's exact rules
-
-Candidates that clear the bound are evaluated with the exact 221-chunk circle mask on the GPU. Java's `nextInt(10)` sometimes rejects the first draw. The hot path handles ordinary first draws; a separate pass uses a precomputed list of rejected states whose later draws produce a hit.
-
-The correction first narrows those states by their high bits, then uses a modulo-256 inverse table and successive corrections to recover possible X coordinates. It verifies the complete coordinate term and rechecks only affected candidates. The results are merged and deduplicated, and partial Z bands and tile edges are clipped to their actual bounds. This removes rare redraw work from the main scan without changing Java's result.
-
-V1.2 uses the dual-X, fifteen-band path on SM 8.6 GPUs for eligible large, precise searches with thresholds 55–60. Other searches use the general engine. [CUDA source and build instructions](../cuda_x2_z15/README.md)
-
-## Development milestones
-
-![SlimeFinder optimization history from approximately 270 B/s](optimization-history.en.svg)
-
-Each point shows a development milestone. B/s means billion candidate centers per second.
+All points reflect measured throughput on the same RTX 3060 Laptop (140W). `B/s` denotes billion candidate centers per second (`1,000 B/s = 1 T/s`).

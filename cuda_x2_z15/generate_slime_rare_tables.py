@@ -13,18 +13,20 @@ BUCKET_SIZE = 1 << 32
 LIMIT = (1 << 31) - 8
 
 def rejection_targets():
+    import numpy as np
+
     assert (MULTIPLIER * INVERSE) & MASK == 1
-    targets = []
-    for rejected in range((1 << 48) - (16 << 16), 1 << 48):
-        state = rejected
-        while True:
-            state = (state * MULTIPLIER + 11) & MASK
-            bits = state >> 17
-            if bits < LIMIT:
-                break
-        if bits % 10 == 0:
-            targets.append((((rejected - 11) * INVERSE) & MASK) ^ SCRAMBLE)
-    targets.sort()
+    rejected = np.arange((1 << 48) - (16 << 16), 1 << 48, dtype=np.uint64)
+    # The low 48 bits survive unsigned 64-bit multiplication unchanged.
+    states = (rejected * MULTIPLIER + 11) & MASK
+    bits = states >> 17
+    retry = np.flatnonzero(bits >= LIMIT)
+    while retry.size:
+        states[retry] = (states[retry] * MULTIPLIER + 11) & MASK
+        bits[retry] = states[retry] >> 17
+        retry = retry[bits[retry] >= LIMIT]
+    accepted = rejected[bits % 10 == 0]
+    targets = np.sort((((accepted - 11) * INVERSE) & MASK) ^ SCRAMBLE).tolist()
     assert len(targets) == len(set(targets)) == 104848
     period = 1 << 48
     # The signed X term can span one neighboring bucket on either side.

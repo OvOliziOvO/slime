@@ -1,96 +1,112 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="452" viewBox="0 0 1320 452" role="img" aria-labelledby="title desc">
-<title id="title">SlimeFinder 优化历程</title>
-<desc id="desc">历史吞吐（B/s） · 每秒检查的十亿个候选中心</desc>
-<g font-family="Noto Sans CJK SC, Microsoft YaHei, Segoe UI, sans-serif" fill="#111" stroke="#fff" stroke-width="2.1" paint-order="stroke fill" stroke-linejoin="round">
-<text x="56" y="48" font-size="29" font-weight="700">SlimeFinder 优化历程</text>
-<text x="57" y="73" font-size="14">历史吞吐（B/s） · 每秒检查的十亿个候选中心</text>
-<path d="M68 357.00H1264" stroke="#a5a5a5" stroke-width="1"/>
-<text x="57" y="361.00" text-anchor="end" font-size="12">0</text>
-<path d="M68 314.17H1264" stroke="#d8d8d8" stroke-width="1"/>
-<text x="57" y="318.17" text-anchor="end" font-size="12">250</text>
-<path d="M68 271.33H1264" stroke="#d8d8d8" stroke-width="1"/>
-<text x="57" y="275.33" text-anchor="end" font-size="12">500</text>
-<path d="M68 228.50H1264" stroke="#d8d8d8" stroke-width="1"/>
-<text x="57" y="232.50" text-anchor="end" font-size="12">750</text>
-<path d="M68 185.67H1264" stroke="#a5a5a5" stroke-width="1" stroke-dasharray="4 5"/>
-<text x="57" y="189.67" text-anchor="end" font-size="12">1,000</text>
-<path d="M68 142.83H1264" stroke="#d8d8d8" stroke-width="1"/>
-<text x="57" y="146.83" text-anchor="end" font-size="12">1,250</text>
-<path d="M68 100.00H1264" stroke="#d8d8d8" stroke-width="1"/>
-<text x="57" y="104.00" text-anchor="end" font-size="12">1,500</text>
-<path d="M111 317.74V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M211 294.82V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M311 282.40V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M411 266.79V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M511 257.40V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M611 229.98V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M711 191.63V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M811 182.98V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M911 160.03V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M1011 140.33V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M1111 131.27V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<path d="M1211 122.57V368" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
-<polyline points="111,310.74 211,287.82 311,275.40 411,259.79 511,250.40 611,222.98 711,184.63 811,175.98 911,153.03 1011,133.33 1111,124.27 1211,115.57" fill="none" stroke="#fff" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="111,310.74 211,287.82 311,275.40 411,259.79 511,250.40 611,222.98 711,184.63 811,175.98 911,153.03 1011,133.33 1111,124.27 1211,115.57" fill="none" stroke="#000" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="111" cy="310.74" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="111" cy="310.74" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="111" y="295.74" text-anchor="middle" font-size="16" font-weight="700">≈270</text>
-<text x="111" y="394" text-anchor="middle" font-size="12.8" font-weight="700">滚动上界</text>
-<text x="111" y="416" text-anchor="middle" font-size="12.3">221 格精算</text>
-<circle cx="211" cy="287.82" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="211" cy="287.82" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="211" y="272.82" text-anchor="middle" font-size="16" font-weight="700">403.77</text>
-<text x="211" y="394" text-anchor="middle" font-size="12.8" font-weight="700">六条 Z 带</text>
-<text x="211" y="416" text-anchor="middle" font-size="12.3">复用随机数低位</text>
-<circle cx="311" cy="275.40" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="311" cy="275.40" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="311" y="260.40" text-anchor="middle" font-size="16" font-weight="700">476.26</text>
-<text x="311" y="394" text-anchor="middle" font-size="12.8" font-weight="700">Tensor Core</text>
-<text x="311" y="416" text-anchor="middle" font-size="12.3">位图计数</text>
-<circle cx="411" cy="259.79" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="411" cy="259.79" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="411" y="244.79" text-anchor="middle" font-size="16" font-weight="700">≈567</text>
-<text x="411" y="394" text-anchor="middle" font-size="12.8" font-weight="700">稀有重抽</text>
-<text x="411" y="416" text-anchor="middle" font-size="12.3">单独处理</text>
-<circle cx="511" cy="250.40" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="511" cy="250.40" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="511" y="235.40" text-anchor="middle" font-size="16" font-weight="700">622.17</text>
-<text x="511" y="394" text-anchor="middle" font-size="12.8" font-weight="700">六带三对</text>
-<text x="511" y="416" text-anchor="middle" font-size="12.3">奇偶互补</text>
-<circle cx="611" cy="222.98" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="611" cy="222.98" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="611" y="207.98" text-anchor="middle" font-size="16" font-weight="700">782.21</text>
-<text x="611" y="394" text-anchor="middle" font-size="12.8" font-weight="700">六图压四图</text>
-<text x="611" y="416" text-anchor="middle" font-size="12.3">加速尾段</text>
-<circle cx="711" cy="184.63" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="711" cy="184.63" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="711" y="169.63" text-anchor="middle" font-size="16" font-weight="700">1006.03</text>
-<text x="711" y="394" text-anchor="middle" font-size="12.8" font-weight="700">双 X · 八 Z</text>
-<text x="711" y="416" text-anchor="middle" font-size="12.3">跨两轴复用</text>
-<circle cx="811" cy="175.98" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="811" cy="175.98" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="811" y="160.98" text-anchor="middle" font-size="16" font-weight="700">1056.51</text>
-<text x="811" y="394" text-anchor="middle" font-size="12.8" font-weight="700">十二条 Z 带</text>
-<text x="811" y="416" text-anchor="middle" font-size="12.3">打包滑窗计数</text>
-<circle cx="911" cy="153.03" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="911" cy="153.03" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="911" y="138.03" text-anchor="middle" font-size="16" font-weight="700">1190.48</text>
-<text x="911" y="394" text-anchor="middle" font-size="12.8" font-weight="700">预先交换奇偶</text>
-<text x="911" y="416" text-anchor="middle" font-size="12.3">细筛独立处理</text>
-<circle cx="1011" cy="133.33" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="1011" cy="133.33" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="1011" y="118.33" text-anchor="middle" font-size="16" font-weight="700">1305.48</text>
-<text x="1011" y="394" text-anchor="middle" font-size="12.8" font-weight="700">四带一起计数</text>
-<text x="1011" y="416" text-anchor="middle" font-size="12.3">Tensor 扣角</text>
-<circle cx="1111" cy="124.27" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="1111" cy="124.27" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="1111" y="109.27" text-anchor="middle" font-size="16" font-weight="700">1358.33</text>
-<text x="1111" y="394" text-anchor="middle" font-size="12.8" font-weight="700">十五条 Z 带</text>
-<text x="1111" y="416" text-anchor="middle" font-size="12.3">调整尾段分组</text>
-<circle cx="1211" cy="115.57" r="5.3" fill="#fff" stroke="#fff" stroke-width="3.6"/>
-<circle cx="1211" cy="115.57" r="4.6" fill="#fff" stroke="#000" stroke-width="1.7"/>
-<text x="1211" y="100.57" text-anchor="middle" font-size="16" font-weight="700">1409.15</text>
-<text x="1211" y="394" text-anchor="middle" font-size="12.8" font-weight="700">四行交错</text>
-<text x="1211" y="416" text-anchor="middle" font-size="12.3">双位图向量读取</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="470" viewBox="0 0 1440 470" role="img" aria-labelledby="title desc">
+<title id="title">SlimeFinder 优化历程（RTX 3060 Laptop 140W）</title>
+<desc id="desc">历史吞吐（B/s） · 每秒评估十亿个候选中心 · V1.3 达 1.953 T/s（7.200 秒全图）</desc>
+<g font-family="Noto Sans CJK SC, Microsoft YaHei, Segoe UI, sans-serif" fill="#111" stroke="#fff" stroke-width="2.2" paint-order="stroke fill" stroke-linejoin="round">
+<text x="58" y="46" font-size="28" font-weight="700">SlimeFinder 优化历程（RTX 3060 Laptop 140W）</text>
+<text x="59" y="72" font-size="14">历史吞吐（B/s） · 每秒评估十亿个候选中心 · V1.3 达 1.953 T/s（7.200 秒全图）</text>
+<path d="M76 368.00H1384" stroke="#909090" stroke-width="1"/>
+<text x="65" y="372.00" text-anchor="end" font-size="12">0</text>
+<path d="M76 334.75H1384" stroke="#d8d8d8" stroke-width="1"/>
+<text x="65" y="338.75" text-anchor="end" font-size="12">250</text>
+<path d="M76 301.50H1384" stroke="#d8d8d8" stroke-width="1"/>
+<text x="65" y="305.50" text-anchor="end" font-size="12">500</text>
+<path d="M76 268.25H1384" stroke="#d8d8d8" stroke-width="1"/>
+<text x="65" y="272.25" text-anchor="end" font-size="12">750</text>
+<path d="M76 235.00H1384" stroke="#909090" stroke-width="1" stroke-dasharray="4 5"/>
+<text x="65" y="239.00" text-anchor="end" font-size="12">1,000</text>
+<path d="M76 201.75H1384" stroke="#d8d8d8" stroke-width="1"/>
+<text x="65" y="205.75" text-anchor="end" font-size="12">1,250</text>
+<path d="M76 168.50H1384" stroke="#d8d8d8" stroke-width="1"/>
+<text x="65" y="172.50" text-anchor="end" font-size="12">1,500</text>
+<path d="M76 135.25H1384" stroke="#d8d8d8" stroke-width="1"/>
+<text x="65" y="139.25" text-anchor="end" font-size="12">1,750</text>
+<path d="M76 102.00H1384" stroke="#909090" stroke-width="1" stroke-dasharray="4 5"/>
+<text x="65" y="106.00" text-anchor="end" font-size="12">2,000</text>
+<path d="M116.0 360.64V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M210.5 339.09V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M304.9 321.29V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M399.4 311.65V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M493.8 299.59V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M588.3 292.25V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M682.8 270.97V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M777.2 241.20V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M871.7 216.66V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M966.2 201.37V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M1060.6 187.58V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M1155.1 168.19V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M1249.5 134.27V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<path d="M1344.0 115.24V380" stroke="#b8b8b8" stroke-width="1" stroke-dasharray="2 5"/>
+<polyline points="116.0,353.64 210.5,332.09 304.9,314.29 399.4,304.65 493.8,292.59 588.3,285.25 682.8,263.97 777.2,234.20 871.7,209.66 966.2,194.37 1060.6,180.58 1155.1,161.19 1249.5,127.27 1344.0,108.24" fill="none" stroke="#fff" stroke-width="6.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="116.0,353.64 210.5,332.09 304.9,314.29 399.4,304.65 493.8,292.59 588.3,285.25 682.8,263.97 777.2,234.20 871.7,209.66 966.2,194.37 1060.6,180.58 1155.1,161.19 1249.5,127.27 1344.0,108.24" fill="none" stroke="#0f766e" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="116.0" cy="353.64" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="116.0" cy="353.64" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="116.0" y="337.64" text-anchor="middle" font-size="14.5" font-weight="700">≈108</text>
+<text x="116.0" y="405" text-anchor="middle" font-size="12.5" font-weight="700">朴素搜索</text>
+<text x="116.0" y="427" text-anchor="middle" font-size="11.8">逐中心扫描</text>
+<circle cx="210.5" cy="332.09" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="210.5" cy="332.09" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="210.5" y="316.09" text-anchor="middle" font-size="14.5" font-weight="700">≈270</text>
+<text x="210.5" y="405" text-anchor="middle" font-size="12.5" font-weight="700">滚动上界</text>
+<text x="210.5" y="427" text-anchor="middle" font-size="11.8">4×4 去角</text>
+<circle cx="304.9" cy="314.29" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="304.9" cy="314.29" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="304.9" y="298.29" text-anchor="middle" font-size="14.5" font-weight="700">403.8</text>
+<text x="304.9" y="405" text-anchor="middle" font-size="12.5" font-weight="700">六条 Z 带</text>
+<text x="304.9" y="427" text-anchor="middle" font-size="11.8">低位复用</text>
+<circle cx="399.4" cy="304.65" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="399.4" cy="304.65" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="399.4" y="288.65" text-anchor="middle" font-size="14.5" font-weight="700">476.3</text>
+<text x="399.4" y="405" text-anchor="middle" font-size="12.5" font-weight="700">Tensor Core</text>
+<text x="399.4" y="427" text-anchor="middle" font-size="11.8">位图计数</text>
+<circle cx="493.8" cy="292.59" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="493.8" cy="292.59" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="493.8" y="276.59" text-anchor="middle" font-size="14.5" font-weight="700">567.0</text>
+<text x="493.8" y="405" text-anchor="middle" font-size="12.5" font-weight="700">稀有重抽</text>
+<text x="493.8" y="427" text-anchor="middle" font-size="11.8">分离补算</text>
+<circle cx="588.3" cy="285.25" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="588.3" cy="285.25" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="588.3" y="269.25" text-anchor="middle" font-size="14.5" font-weight="700">622.2</text>
+<text x="588.3" y="405" text-anchor="middle" font-size="12.5" font-weight="700">六带三对</text>
+<text x="588.3" y="427" text-anchor="middle" font-size="11.8">奇偶互补</text>
+<circle cx="682.8" cy="263.97" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="682.8" cy="263.97" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="682.8" y="247.97" text-anchor="middle" font-size="14.5" font-weight="700">782.2</text>
+<text x="682.8" y="405" text-anchor="middle" font-size="12.5" font-weight="700">双轴前奏</text>
+<text x="682.8" y="427" text-anchor="middle" font-size="11.8">宽带位图</text>
+<circle cx="777.2" cy="234.20" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="777.2" cy="234.20" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="777.2" y="218.20" text-anchor="middle" font-size="14.5" font-weight="700">1,006</text>
+<text x="777.2" y="405" text-anchor="middle" font-size="12.5" font-weight="700">双 X × 八 Z</text>
+<text x="777.2" y="427" text-anchor="middle" font-size="11.8">首破 1 T/s</text>
+<circle cx="871.7" cy="209.66" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="871.7" cy="209.66" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="871.7" y="193.66" text-anchor="middle" font-size="14.5" font-weight="700">1,191</text>
+<text x="871.7" y="405" text-anchor="middle" font-size="12.5" font-weight="700">四合一打包</text>
+<text x="871.7" y="427" text-anchor="middle" font-size="11.8">冷热分离</text>
+<circle cx="966.2" cy="194.37" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="966.2" cy="194.37" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="966.2" y="178.37" text-anchor="middle" font-size="14.5" font-weight="700">1,306</text>
+<text x="966.2" y="405" text-anchor="middle" font-size="12.5" font-weight="700">四带协同</text>
+<text x="966.2" y="427" text-anchor="middle" font-size="11.8">Tensor 扣角</text>
+<circle cx="1060.6" cy="180.58" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="1060.6" cy="180.58" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="1060.6" y="164.58" text-anchor="middle" font-size="14.5" font-weight="700">1,409</text>
+<text x="1060.6" y="405" text-anchor="middle" font-size="12.5" font-weight="700">十五带交错</text>
+<text x="1060.6" y="427" text-anchor="middle" font-size="11.8">首进 10 秒</text>
+<circle cx="1155.1" cy="161.19" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="1155.1" cy="161.19" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="1155.1" y="145.19" text-anchor="middle" font-size="14.5" font-weight="700">1,555</text>
+<text x="1155.1" y="405" text-anchor="middle" font-size="12.5" font-weight="700">四相折叠</text>
+<text x="1155.1" y="427" text-anchor="middle" font-size="11.8">cp.async 预取</text>
+<circle cx="1249.5" cy="127.27" r="5.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="1249.5" cy="127.27" r="4.4" fill="#fff" stroke="#111" stroke-width="1.8"/>
+<text x="1249.5" y="111.27" text-anchor="middle" font-size="14.5" font-weight="700">≈1,810</text>
+<text x="1249.5" y="405" text-anchor="middle" font-size="12.5" font-weight="700">竖排位图</text>
+<text x="1249.5" y="427" text-anchor="middle" font-size="11.8">f16x2 过滤</text>
+<circle cx="1344.0" cy="108.24" r="6.2" fill="#fff" stroke="#fff" stroke-width="3.5"/>
+<circle cx="1344.0" cy="108.24" r="5.4" fill="#0f766e" stroke="#0f766e" stroke-width="1.8"/>
+<text x="1344.0" y="91.24" text-anchor="middle" font-size="16" font-weight="700" fill="#0f766e">1,953</text>
+<text x="1344.0" y="405" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f766e">交错流水</text>
+<text x="1344.0" y="427" text-anchor="middle" font-size="11.8">V1.3 · 7.20s</text>
 </g>
 </svg>
