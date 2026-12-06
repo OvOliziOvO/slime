@@ -1,0 +1,225 @@
+name: Publish SlimeFinder V1.3
+on:
+  push:
+    branches: [release/v1.3]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slimefinder-v1-3-release
+
+jobs:
+  build-cubins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install NumPy
+        run: python -m pip install numpy
+      - name: Download CUDA 12.9 ptxas and build SM 61-120 cubins
+        run: |
+          set -euo pipefail
+          mkdir -p cuda-ptxas
+          python3 - <<'PY'
+          from hashlib import file_digest
+          from pathlib import Path
+          import subprocess
+          url = "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-12.9.86-archive.tar.xz"
+          expected = "7a1a5b652e5ef85c82b721d10672fc9a2dbaab44e9bd3c65a69517bf53998c35"
+          archive = Path("cuda-ptxas/nvcc.tar.xz")
+          subprocess.run(["curl", "--fail", "--silent", "--show-error", "--retry", "2", "--location", url, "-o", str(archive)], check=True)
+          with archive.open("rb") as f:
+              if file_digest(f, "sha256").hexdigest() != expected:
+                  raise ValueError("cuda_nvcc checksum mismatch")
+          subprocess.run(["tar", "xf", str(archive), "-C", "cuda-ptxas", "--strip-components=1"], check=True)
+          PY
+          python3 -m cuda_x2_z15.build_cubin --ptxas "$PWD/cuda-ptxas/bin/ptxas" --arch 61 75 86 89 120
+          count="$(find cuda_x2_z15/cubin -name '*.cubin' | wc -l)"
+          echo "Built $count cubins"
+          test "$count" -eq 173
+          mkdir -p dist-source
+          git archive --format=zip --output=dist-source/SlimeFinder_V1.3_CUDA_Source.zip HEAD \
+            cuda_x2_z15 SlimeCore.cpp SlimeCpuBitmap.h SlimeCoreGPU.cu build_gpu_universal_x64.bat gpu_noise
+          if unzip -Z1 dist-source/SlimeFinder_V1.3_CUDA_Source.zip | grep -q 'SlimeFinder\.py'; then
+            echo "ERROR: frontend py found in source archive!" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cubins-and-source
+          path: |
+            cuda_x2_z15/cubin/**
+            dist-source/SlimeFinder_V1.3_CUDA_Source.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-build-and-smoke:
+    needs: build-cubins
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@v4
+        with:
+          name: cubins-and-source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install PyInstaller
+        run: python -m pip install PyInstaller==6.20.0
+      - name: Compile and test V1.3 AVX2 CPU bitmap slimecore.dll
+        shell: pwsh
+        run: |
+          cl /nologo /O2 /std:c++17 /MD /arch:AVX2 /openmp /LD /Fe:slimecore.dll SlimeCore.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c @"
+          import ctypes as c
+          class ExtChunkResult(c.Structure):
+              _fields_ = [("size", c.c_int32), ("center_x", c.c_int32), ("center_z", c.c_int32),
+                          ("obs_count", c.c_int32), ("afk_x", c.c_int32), ("afk_z", c.c_int32)]
+          lib = c.CDLL("./slimecore.dll")
+          fn = lib.search_slime_clusters_centered
+          fn.argtypes = [c.c_int64, c.c_int64, c.c_int32, c.c_int32, c.c_int64, c.c_int32, c.c_int32,
+                         c.POINTER(ExtChunkResult), c.c_int32, c.c_int32, c.c_int32]
+          fn.restype = c.c_int64
+          buf = (ExtChunkResult * 128)()
+          n = fn(123456789, 2048, 55, 221, 0, 797391, 1503073, buf, 128, 4, 0)
+          rows = sorted((buf[i].size, (buf[i].center_x - 8)//16, (buf[i].center_z - 8)//16) for i in range(min(n, 128)))
+          assert (61, 797391, 1503073) in rows, rows[:8]
+          print("Windows MSVC AVX2 CPU bitmap DLL verified:", n, "hits")
+          "@
+      - name: Download V1.2.1 base EXE and repack into V1.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path base, dist | Out-Null
+          gh release download V1.2.1 --repo "$env:GITHUB_REPOSITORY" --dir base --pattern SlimeFinder_V1.2.1_Windows_x64.exe
+          python release-build/repack_windows.py base/SlimeFinder_V1.2.1_Windows_x64.exe dist/SlimeFinder_V1.3_Windows_x64.exe --slimecore-dll slimecore.dll --cuda-dir cuda_x2_z15
+      - name: Verify the Windows V1.3 GUI launches
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path dist/SlimeFinder_V1.3_Windows_x64.exe
+          $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+          $launcher = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            do {
+              if (Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'V1\.3' }) {
+                Write-Host 'Windows GUI V1.3 started successfully'
+                return
+              }
+              Start-Sleep -Milliseconds 350
+            } while ([DateTime]::UtcNow -lt $deadline)
+            $crash = Join-Path (Split-Path $exe) 'crash.log'
+            if (Test-Path $crash) { Get-Content $crash }
+            throw 'The packaged SlimeFinder V1.3 GUI did not open on Windows.'
+          } finally {
+            Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: dist/SlimeFinder_V1.3_Windows_x64.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  linux-build-and-smoke:
+    needs: windows-build-and-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-package
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install build and Qt dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13 libegl1 libgl1 libxcb-cursor0
+          python -m pip install numpy PyQt6 PyInstaller==6.20.0
+      - name: Build and smoke-test Linux x86-64 package
+        run: |
+          python release-build/prepare_linux.py
+          bash release-build/build_linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: linux-dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [build-cubins, windows-build-and-smoke, linux-build-and-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@v4
+        with:
+          name: cubins-and-source
+          path: stage-src
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-package
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-package
+          path: dist
+      - name: Assemble checksums and publish V1.3 release
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv stage-src/dist-source/SlimeFinder_V1.3_CUDA_Source.zip dist/
+          rm -f dist/linux-sha256.txt
+          gh release download V1.2.1 --repo "$GITHUB_REPOSITORY" --dir dist --pattern cubiomes_latest_26.2.zip
+          printf '%s\n' '798512aea77dc4345643454cd92af2d1440e7dd311fd501a0f7dc134928aa8f3  cubiomes_latest_26.2.zip' | (cd dist && sha256sum --check -)
+          (
+            cd dist
+            sha256sum \
+              SlimeFinder_V1.3_Windows_x64.exe \
+              SlimeFinder_V1.3_Linux_x86_64.tar.gz \
+              SlimeFinder_V1.3_CUDA_Source.zip \
+              cubiomes_latest_26.2.zip > SHA256SUMS.txt
+            sha256sum --check SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+          if gh release view V1.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload V1.3 --repo "$GITHUB_REPOSITORY" --clobber \
+              dist/SlimeFinder_V1.3_Windows_x64.exe \
+              dist/SlimeFinder_V1.3_Linux_x86_64.tar.gz \
+              dist/SlimeFinder_V1.3_CUDA_Source.zip \
+              dist/cubiomes_latest_26.2.zip \
+              dist/SHA256SUMS.txt
+            gh release edit V1.3 --repo "$GITHUB_REPOSITORY" \
+              --title "SlimeFinder V1.3" \
+              --notes-file release-build/release-notes.md \
+              --latest
+          else
+            gh release create V1.3 --repo "$GITHUB_REPOSITORY" \
+              --target main \
+              --title "SlimeFinder V1.3" \
+              --notes-file release-build/release-notes.md \
+              --latest \
+              dist/SlimeFinder_V1.3_Windows_x64.exe \
+              dist/SlimeFinder_V1.3_Linux_x86_64.tar.gz \
+              dist/SlimeFinder_V1.3_CUDA_Source.zip \
+              dist/cubiomes_latest_26.2.zip \
+              dist/SHA256SUMS.txt
+          fi
