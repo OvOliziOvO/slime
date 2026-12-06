@@ -64,3 +64,9 @@ V1.3 同时升级了 **GPU 搜索内核** 与 **CPU 位图引擎**，并针对 N
 
 - [算法优化技术文档（简体中文）](benchmarks/algorithm-optimizations.zh-CN.md)
 - [CUDA 多架构内核源码与构建说明](cuda_x2_z15/README.md)
+
+## 署名与引用
+
+转载、移植本项目代码，或基于本项目的算法及优化方案进行二次开发时，须注明原作者 **li_zi_O_o**，并附上 [SlimeFinder 原始仓库](https://github.com/OvOliziOvO/slime) 的链接。
+
+感谢对原创开发与研究成果的尊重。

@@ -64,3 +64,9 @@ Each milestone records measured throughput on the same RTX 3060 Laptop (140W). F
 
 - [Algorithm Optimizations (English)](benchmarks/algorithm-optimizations.en.md)
 - [CUDA Multi-Architecture Source & Build Guide](cuda_x2_z15/README.md)
+
+## Attribution & Citation
+
+When republishing or porting this project's code, or developing work based on its algorithms and optimization techniques, you must credit the original author **li_zi_O_o** and include a link to the [original SlimeFinder repository](https://github.com/OvOliziOvO/slime).
+
+Thank you for respecting original development and research.
