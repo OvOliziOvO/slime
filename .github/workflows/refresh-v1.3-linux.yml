@@ -1,0 +1,79 @@
+name: Add V1.3 Linux portable package
+on:
+  push:
+    branches: [release/v1.3]
+    paths:
+      - 'release-build/**'
+      - '.github/workflows/refresh-v1.3-linux.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: slimefinder-v1-3-release
+  cancel-in-progress: false
+jobs:
+  refresh-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxcb-cursor0 libgomp1
+          python -m pip install numpy PyQt6 litemapy PyInstaller==6.20.0
+      - name: Download and verify the existing lightweight Linux asset
+        run: |
+          set -euo pipefail
+          mkdir -p original
+          gh release download V1.3 --repo "$GITHUB_REPOSITORY" --dir original --pattern SlimeFinder_V1.3_Linux_x86_64.tar.gz --pattern SHA256SUMS.txt
+          (cd original && grep '  SlimeFinder_V1.3_Linux_x86_64.tar.gz$' SHA256SUMS.txt | sha256sum --check -)
+          tar -xzf original/SlimeFinder_V1.3_Linux_x86_64.tar.gz -C original
+          (cd original/SlimeFinder_V1.3_Linux_x86_64 && sha256sum --check ../../release-build/linux-original-payload.sha256)
+      - name: Build optional Linux portable executable
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python release-build/freeze_linux.py original/SlimeFinder_V1.3_Linux_x86_64 --output SlimeFinder_V1.3_Linux_x86_64_Portable
+      - name: Verify GUI and CPU engine
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          app=SlimeFinder_V1.3_Linux_x86_64_Portable
+          env -u PYTHONPATH -u PYTHONHOME PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen timeout --kill-after=5s 90s "./$app/SlimeFinder" --packaging-smoke-test
+          set +e
+          env -u PYTHONPATH -u PYTHONHOME PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen timeout --kill-after=3s 5s "./$app/SlimeFinder"
+          status=$?
+          set -e
+          test "$status" -eq 124 || test "$status" -eq 137
+      - name: Compress and verify optional portable archive
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          app=SlimeFinder_V1.3_Linux_x86_64_Portable
+          rm -rf "$app"/settings.json "$app"/data "$app"/history "$app"/images "$app"/crash.log
+          find "$app/cuda_x2_z15" -type d -name __pycache__ -prune -exec rm -rf {} +
+          (cd "$app" && sha256sum --check ../release-build/linux-original-payload.sha256)
+          test "$(find "$app/cuda_x2_z15/cubin" -name '*.cubin' | wc -l)" -eq 173
+          mkdir -p linux-dist
+          tar -czf "linux-dist/$app.tar.gz" "$app"
+          (cd linux-dist && sha256sum "$app.tar.gz") > linux-checksum.txt
+          python - <<'PY'
+          from pathlib import Path
+          name = "SlimeFinder_V1.3_Linux_x86_64_Portable.tar.gz"
+          old = Path("original/SHA256SUMS.txt").read_text().splitlines()
+          new = Path("linux-checksum.txt").read_text().strip()
+          old = [line for line in old if not line.endswith("  " + name)]
+          Path("linux-dist/SHA256SUMS.txt").write_text("\n".join(old + [new]) + "\n")
+          PY
+      - name: Upload optional portable asset and checksum
+        run: |
+          set -euo pipefail
+          gh release upload V1.3 --repo "$GITHUB_REPOSITORY" --clobber linux-dist/SlimeFinder_V1.3_Linux_x86_64_Portable.tar.gz linux-dist/SHA256SUMS.txt
+          gh release edit V1.3 --repo "$GITHUB_REPOSITORY" --notes-file release-build/release-notes.md
+          gh release view V1.3 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | [.name,.size] | @tsv'

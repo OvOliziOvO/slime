@@ -1,18 +1,18 @@
 name: Publish SlimeFinder V1.3
 on:
-  push:
-    branches: [release/v1.3]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: slimefinder-v1-3-release
+  cancel-in-progress: true
 
 jobs:
   build-cubins:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/setup-python@v5
@@ -57,46 +57,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  linux-gpu-search:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install g++-13
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-13
-      - name: Build multi-arch libslimecore_gpu.so (SM 61-120)
-        run: bash release-build/build_linux.sh gpu-search
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-gpu-search
-          path: linux-gpu-libs/libslimecore_gpu.so
-          if-no-files-found: error
-          compression-level: 0
-
-  linux-gpu-noise:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install g++-13
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-13
-      - name: Build multi-arch libminecraft_gpu_modern.so (SM 61-120)
-        run: bash release-build/build_linux.sh gpu-noise
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-gpu-noise
-          path: linux-gpu-libs/libminecraft_gpu_modern.so
-          if-no-files-found: error
-          compression-level: 0
-
   windows-build-and-smoke:
     needs: build-cubins
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/download-artifact@v4
@@ -168,23 +132,17 @@ jobs:
           compression-level: 0
 
   linux-package-and-smoke:
-    needs: [windows-build-and-smoke, linux-gpu-search, linux-gpu-noise]
+    needs: windows-build-and-smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/download-artifact@v4
         with:
           name: windows-package
           path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: linux-gpu-search
-          path: linux-gpu-libs
-      - uses: actions/download-artifact@v4
-        with:
-          name: linux-gpu-noise
-          path: linux-gpu-libs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -193,10 +151,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-13 libegl1 libgl1 libxcb-cursor0
           python -m pip install numpy PyQt6 PyInstaller==6.20.0
+      - name: Extract unchanged universal CUDA fallback .so from V1.2.1 Linux package
+        run: |
+          set -euo pipefail
+          mkdir -p base-linux linux-gpu-libs
+          gh release download V1.2.1 --repo "$GITHUB_REPOSITORY" --dir base-linux --pattern SlimeFinder_V1.2.1_Linux_x86_64.tar.gz
+          tar -xzf base-linux/SlimeFinder_V1.2.1_Linux_x86_64.tar.gz -C base-linux \
+            SlimeFinder_V1.2.1_Linux_x86_64/release/universal/libslimecore_gpu.so \
+            SlimeFinder_V1.2.1_Linux_x86_64/release/universal/libminecraft_gpu_modern.so
+          cp base-linux/SlimeFinder_V1.2.1_Linux_x86_64/release/universal/libslimecore_gpu.so linux-gpu-libs/
+          cp base-linux/SlimeFinder_V1.2.1_Linux_x86_64/release/universal/libminecraft_gpu_modern.so linux-gpu-libs/
       - name: Package and smoke-test Linux x86-64 release
         run: |
           python release-build/prepare_linux.py
-          bash release-build/build_linux.sh package
+          bash release-build/build_linux.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux-package

@@ -9,7 +9,8 @@
 ### 下载说明
 
 - **Windows x64**（`SlimeFinder_V1.3_Windows_x64.exe`）：便携单文件 EXE，双击直接启动。
-- **Linux x86-64**（`SlimeFinder_V1.3_Linux_x86_64.tar.gz`）：解压后按包内 README 配置 Python 3.13 环境，执行 `./run_linux.sh`。
+- **Linux x86-64**（`SlimeFinder_V1.3_Linux_x86_64.tar.gz`）：轻量字节码版，解压后按包内 README 配置 CPython 3.13（可与其他版本共存），执行 `./run_linux.sh`。[Python 官方下载](https://www.python.org/downloads/source/)。
+- **Linux x86-64 Portable**（`SlimeFinder_V1.3_Linux_x86_64_Portable.tar.gz`）：可选独立运行版，内置 CPython 3.13、NumPy、PyQt6 与 litemapy。解压后运行 `./SlimeFinder` 或 `./run_linux.sh`；保留整个目录，仍需兼容的 Linux 系统库和 NVIDIA 驱动。
 - **后端源码包**（`SlimeFinder_V1.3_CUDA_Source.zip`）：包含 `cuda_x2_z15` 多架构 CUDA 内核生成器、`SlimeCore.cpp` / `SlimeCpuBitmap.h` CPU 位图引擎、`SlimeCoreGPU.cu` 及 `gpu_noise`。
 - **可选 CPU 群系组件**（`cubiomes_latest_26.2.zip`）：Windows CPU 群系筛选用 `cubiomes.dll`，解压到 EXE 同目录即可。
 
