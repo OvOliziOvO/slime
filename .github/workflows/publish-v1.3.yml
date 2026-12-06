@@ -57,6 +57,42 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  linux-gpu-search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install g++-13
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13
+      - name: Build multi-arch libslimecore_gpu.so (SM 61-120)
+        run: bash release-build/build_linux.sh gpu-search
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-gpu-search
+          path: linux-gpu-libs/libslimecore_gpu.so
+          if-no-files-found: error
+          compression-level: 0
+
+  linux-gpu-noise:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install g++-13
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13
+      - name: Build multi-arch libminecraft_gpu_modern.so (SM 61-120)
+        run: bash release-build/build_linux.sh gpu-noise
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-gpu-noise
+          path: linux-gpu-libs/libminecraft_gpu_modern.so
+          if-no-files-found: error
+          compression-level: 0
+
   windows-build-and-smoke:
     needs: build-cubins
     runs-on: windows-latest
@@ -131,16 +167,24 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  linux-build-and-smoke:
-    needs: windows-build-and-smoke
+  linux-package-and-smoke:
+    needs: [windows-build-and-smoke, linux-gpu-search, linux-gpu-noise]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/download-artifact@v4
         with:
           name: windows-package
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-gpu-search
+          path: linux-gpu-libs
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-gpu-noise
+          path: linux-gpu-libs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -149,10 +193,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-13 libegl1 libgl1 libxcb-cursor0
           python -m pip install numpy PyQt6 PyInstaller==6.20.0
-      - name: Build and smoke-test Linux x86-64 package
+      - name: Package and smoke-test Linux x86-64 release
         run: |
           python release-build/prepare_linux.py
-          bash release-build/build_linux.sh
+          bash release-build/build_linux.sh package
       - uses: actions/upload-artifact@v4
         with:
           name: linux-package
@@ -161,7 +205,7 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [build-cubins, windows-build-and-smoke, linux-build-and-smoke]
+    needs: [build-cubins, windows-build-and-smoke, linux-package-and-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
